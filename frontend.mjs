@@ -222,11 +222,14 @@ export function register(ctx) {
     Switch,
   } = ctx.ui.components
 
+  const EPISODE_CHUNK_SIZE = 30
+
   // 跨组件共享响应式状态（设置弹窗、浏览页、首页栏目与全局搜索保持实时同步）
   const sharedSources = ref([])
   const sharedAllSources = ref([])
   const sharedSubscriptions = ref([])
   const sharedProbeMap = ref({})
+  const sharedProgressMap = ref({})
   const sharedSyncedAt = ref(0)
   const sharedRemoteError = ref("")
   const sharedConfig = ref({
@@ -243,6 +246,9 @@ export function register(ctx) {
     if (Array.isArray(res.subscriptions)) sharedSubscriptions.value = res.subscriptions
     if (res.probeMap && typeof res.probeMap === "object") {
       sharedProbeMap.value = { ...sharedProbeMap.value, ...res.probeMap }
+    }
+    if (res.watchProgress && typeof res.watchProgress === "object") {
+      sharedProgressMap.value = { ...sharedProgressMap.value, ...res.watchProgress }
     }
     if (typeof res.syncedAt === "number") sharedSyncedAt.value = res.syncedAt
     if (typeof res.remoteError === "string") sharedRemoteError.value = res.remoteError
@@ -271,6 +277,31 @@ export function register(ctx) {
     )
   }
 
+  function recordWatchProgress(vod, line, episodeIndex) {
+    if (!vod || !vod.title) return
+    const episodes = Array.isArray(line && line.episodes) ? line.episodes : []
+    const ep = episodes[episodeIndex]
+    if (!ep) return
+    const titleKey = normalizeTitleKey(vod.title)
+    if (!titleKey) return
+    const entry = {
+      titleKey,
+      title: vod.title,
+      sourceKey: vod.sourceKey,
+      sourceName: vod.sourceName,
+      vodId: vod.vodId,
+      lineName: (line && line.name) || "",
+      episodeIndex,
+      episodeTitle: ep.title,
+      updatedAt: Date.now(),
+    }
+    sharedProgressMap.value = {
+      ...sharedProgressMap.value,
+      [titleKey]: entry,
+    }
+    void ctx.plugin.invoke("saveWatchProgress", entry).catch(() => {})
+  }
+
   async function playEpisodes(vod, line, episodeIndex) {
     const episodes = Array.isArray(line && line.episodes) ? line.episodes : []
     if (episodes.length === 0) {
@@ -278,15 +309,18 @@ export function register(ctx) {
       return
     }
 
+    const safeIndex = Math.max(0, Math.min(episodeIndex, episodes.length - 1))
+    recordWatchProgress(vod, line, safeIndex)
+
     let sliceStart = 0
     if (episodes.length > MAX_PLAYLIST_ITEMS) {
       sliceStart = Math.max(
         0,
-        Math.min(episodeIndex - 10, episodes.length - MAX_PLAYLIST_ITEMS)
+        Math.min(safeIndex - 10, episodes.length - MAX_PLAYLIST_ITEMS)
       )
     }
     const sliced = episodes.slice(sliceStart, sliceStart + MAX_PLAYLIST_ITEMS)
-    const startIndex = Math.max(0, episodeIndex - sliceStart)
+    const startIndex = Math.max(0, safeIndex - sliceStart)
 
     try {
       await ctx.player.playCustomStream({
@@ -306,28 +340,37 @@ export function register(ctx) {
     }
   }
 
-  // ===== 影片详情 / 跨源可用性探测 / 换源选集弹窗 =====
+  // ===== 影片详情 / 跨源可用性探测 / 进度记忆与分段选集弹窗 =====
   const VodDetailDialog = defineComponent({
     name: "VodSubDetailDialog",
     props: {
       item: { type: Object, required: true },
     },
     setup(props) {
+      const titleKey = normalizeTitleKey(props.item.title)
       const initialList =
         Array.isArray(props.item.variants) && props.item.variants.length > 0
           ? [...props.item.variants]
           : [props.item]
 
+      const savedInitial = titleKey ? sharedProgressMap.value[titleKey] : null
+      const preferredInitial =
+        (savedInitial &&
+          initialList.find((v) => v.sourceKey === savedInitial.sourceKey)) ||
+        initialList[0]
+
       const variants = ref(initialList)
-      const activeSourceId = ref(initialList[0] ? initialList[0].id : "")
-      const activeLineIdx = ref("0")
+      const activeSourceId = ref(preferredInitial ? preferredInitial.id : "")
+      const activeLineKey = ref("0")
+      const activeChunkIdx = ref(0)
       const reverseOrder = ref(false)
+      const blurbExpanded = ref(false)
       const loadingDetail = ref(false)
       const matchingSources = ref(false)
       const probingCount = ref(0)
       const userManuallyPicked = ref(false)
+      const userPickedChunk = ref(false)
       const detailCache = ref({})
-      // probeState[variant.id] = { state: "probing" | "ok" | "fail", latencyMs, message, lineResults }
       const probeState = reactive({})
       let unmounted = false
       let probeRunSeq = 0
@@ -337,6 +380,8 @@ export function register(ctx) {
           detailCache.value[v.id] = v
         }
       }
+
+      const savedProgress = computed(() => (titleKey ? sharedProgressMap.value[titleKey] || null : null))
 
       const currentVod = computed(() => {
         const base =
@@ -354,34 +399,125 @@ export function register(ctx) {
 
       const fastestVariant = computed(() => availableVariants.value[0] || null)
 
-      const lineTabs = computed(() => {
-        const lines = currentVod.value.lines || []
-        const lineRes = (currentProbe.value && currentProbe.value.lineResults) || {}
-        return lines.map((l, idx) => {
-          const lr = lineRes[String(idx)]
-          const suffix = lr
-            ? lr.ok
-              ? ` · ${lr.latencyMs}ms`
-              : ` · ${lr.message || "不可用"}`
-            : ""
-          return {
-            key: String(idx),
-            label: `${l.name} (${l.episodes.length})${suffix}`,
+      // 来源按测速结果自动优胜劣汰排序：可用低延迟优先 → 待测/探测中 → 失效源置后
+      const sortedVariants = computed(() => {
+        const orderMap = new Map(variants.value.map((v, i) => [v.id, i]))
+        return [...variants.value].sort((a, b) => {
+          const pa = probeState[a.id]
+          const pb = probeState[b.id]
+          const rank = (p) => (!p || p.state === "probing" ? 1 : p.state === "ok" ? 2 : 0)
+          const ra = rank(pa)
+          const rb = rank(pb)
+          if (ra !== rb) return rb - ra
+          if (ra === 2) {
+            const la = pa.latencyMs || 99999
+            const lb = pb.latencyMs || 99999
+            if (la !== lb) return la - lb
           }
+          return (orderMap.get(a.id) || 0) - (orderMap.get(b.id) || 0)
         })
       })
 
+      // 自动剔除已探测确认失效的附属网页线路（保留至少一条可用线路）
+      const visibleLines = computed(() => {
+        const rawLines = currentVod.value.lines || []
+        const lineRes = (currentProbe.value && currentProbe.value.lineResults) || {}
+        const decorated = rawLines.map((line, rawIdx) => ({
+          line,
+          key: String(rawIdx),
+          probe: lineRes[String(rawIdx)] || null,
+        }))
+        const nonFailed = decorated.filter((d) => !d.probe || d.probe.ok !== false)
+        return nonFailed.length > 0 ? nonFailed : decorated
+      })
+
+      const lineTabs = computed(() =>
+        visibleLines.value.map((d) => {
+          const suffix = d.probe
+            ? d.probe.ok
+              ? ` · ${d.probe.latencyMs}ms`
+              : ` · ${d.probe.message || "不可用"}`
+            : ""
+          return {
+            key: d.key,
+            label: `${d.line.name} (${d.line.episodes.length})${suffix}`,
+          }
+        })
+      )
+
       const currentLine = computed(() => {
-        const lines = currentVod.value.lines || []
-        const idx = Number(activeLineIdx.value)
-        return lines[idx] || lines[0] || null
+        const list = visibleLines.value
+        if (list.length === 0) return null
+        const matched = list.find((d) => d.key === activeLineKey.value)
+        return (matched || list[0]).line
+      })
+
+      // 匹配当前影片上次观看的集数（优先按剧集名精确匹配，跨源也能准确续播）
+      const resumeEpisode = computed(() => {
+        const prog = savedProgress.value
+        const episodes = currentLine.value ? currentLine.value.episodes : []
+        if (!prog || episodes.length === 0) return null
+        if (prog.episodeTitle) {
+          const byTitleIdx = episodes.findIndex((ep) => ep.title === prog.episodeTitle)
+          if (byTitleIdx >= 0) {
+            return { index: byTitleIdx, ep: episodes[byTitleIdx] }
+          }
+        }
+        if (
+          typeof prog.episodeIndex === "number" &&
+          prog.episodeIndex >= 0 &&
+          prog.episodeIndex < episodes.length
+        ) {
+          return { index: prog.episodeIndex, ep: episodes[prog.episodeIndex] }
+        }
+        return null
+      })
+
+      const episodeChunks = computed(() => {
+        const episodes = currentLine.value ? currentLine.value.episodes : []
+        if (episodes.length <= EPISODE_CHUNK_SIZE) return []
+        const chunks = []
+        for (let start = 0; start < episodes.length; start += EPISODE_CHUNK_SIZE) {
+          const end = Math.min(start + EPISODE_CHUNK_SIZE, episodes.length)
+          chunks.push({
+            idx: chunks.length,
+            start,
+            end,
+            label: `${start + 1}-${end}`,
+          })
+        }
+        return chunks
       })
 
       const displayedEpisodes = computed(() => {
         const list = currentLine.value ? currentLine.value.episodes : []
         const mapped = list.map((ep, idx) => ({ ep, originalIndex: idx }))
+        if (episodeChunks.value.length > 0) {
+          const safeChunk =
+            episodeChunks.value[activeChunkIdx.value] || episodeChunks.value[0]
+          const sliced = mapped.slice(safeChunk.start, safeChunk.end)
+          return reverseOrder.value ? [...sliced].reverse() : sliced
+        }
         return reverseOrder.value ? [...mapped].reverse() : mapped
       })
+
+      function syncChunkToResume() {
+        if (userPickedChunk.value) return
+        const res = resumeEpisode.value
+        if (res && episodeChunks.value.length > 0) {
+          activeChunkIdx.value = Math.floor(res.index / EPISODE_CHUNK_SIZE)
+        } else {
+          activeChunkIdx.value = 0
+        }
+      }
+
+      watch(
+        () => [currentLine.value, resumeEpisode.value && resumeEpisode.value.index],
+        () => {
+          syncChunkToResume()
+        },
+        { immediate: true }
+      )
 
       async function ensureDetail(vod) {
         if (!vod) return
@@ -419,7 +555,7 @@ export function register(ctx) {
           const best = fastestVariant.value
           if (best.id !== curId) {
             activeSourceId.value = best.id
-            activeLineIdx.value = "0"
+            activeLineKey.value = "0"
             ctx.ui.toast.info(`当前源不可用，已自动切换至「${best.sourceName}」`)
           }
         }
@@ -435,7 +571,8 @@ export function register(ctx) {
         }
         probingCount.value++
         try {
-          const knownDetail = detailCache.value[v.id] || (Array.isArray(v.lines) && v.lines.length > 0 ? v : null)
+          const knownDetail =
+            detailCache.value[v.id] || (Array.isArray(v.lines) && v.lines.length > 0 ? v : null)
           const res = await ctx.plugin.invoke("probeVodSource", {
             sourceKey: v.sourceKey,
             vodId: v.vodId,
@@ -461,15 +598,14 @@ export function register(ctx) {
             checkedAt: Date.now(),
           })
 
-          // 若当前源首条线路不可用而其它线路可用，自动切到可用线路
           if (v.id === currentVod.value.id && res && res.lineResults) {
-            const curLineRes = res.lineResults[activeLineIdx.value]
+            const curLineRes = res.lineResults[activeLineKey.value]
             if (curLineRes && !curLineRes.ok) {
               const firstGoodLine = Object.keys(res.lineResults).find(
                 (k) => res.lineResults[k] && res.lineResults[k].ok
               )
               if (firstGoodLine !== undefined) {
-                activeLineIdx.value = String(firstGoodLine)
+                activeLineKey.value = String(firstGoodLine)
               }
             }
           }
@@ -493,9 +629,7 @@ export function register(ctx) {
 
       async function probeAllVariants(forceAll = false) {
         const seq = forceAll ? ++probeRunSeq : probeRunSeq || ++probeRunSeq
-        const targets = variants.value.filter(
-          (v) => forceAll || !probeState[v.id]
-        )
+        const targets = variants.value.filter((v) => forceAll || !probeState[v.id])
         if (targets.length === 0) return
         await runConcurrentPool(
           targets,
@@ -531,11 +665,19 @@ export function register(ctx) {
             }
             if (appended.length > 0) {
               variants.value = [...variants.value, ...appended]
+              // 若存在上次观看的来源且用户尚未手动切换，自动对齐到上次观看的源
+              const prog = savedProgress.value
+              if (!userManuallyPicked.value && prog && prog.sourceKey) {
+                const matchedSaved = appended.find((v) => v.sourceKey === prog.sourceKey)
+                if (matchedSaved) {
+                  activeSourceId.value = matchedSaved.id
+                }
+              }
               void probeAllVariants(false)
             }
           }
         } catch {
-          // 跨源匹配失败静默降级，不影响主源播放
+          // 跨源匹配失败静默降级
         } finally {
           if (!unmounted) {
             matchingSources.value = false
@@ -544,7 +686,8 @@ export function register(ctx) {
       }
 
       watch(activeSourceId, () => {
-        activeLineIdx.value = "0"
+        activeLineKey.value = "0"
+        userPickedChunk.value = false
         void ensureDetail(currentVod.value)
       })
 
@@ -562,11 +705,14 @@ export function register(ctx) {
 
       return () => {
         const vod = currentVod.value
-        const metaParts = [vod.year, vod.area, vod.typeName, vod.remarks].filter(Boolean)
-        const curP = currentProbe.value
+        const baseMetaParts = [vod.year, vod.area, vod.typeName].filter(Boolean)
         const best = fastestVariant.value
+        const resume = resumeEpisode.value
+        const episodes = currentLine.value ? currentLine.value.episodes : []
+        const hasNextEp = Boolean(resume && resume.index + 1 < episodes.length)
 
         return h("div", { class: "vodsub-dialog" }, [
+          // 紧凑无冗余头部：去除与弹窗顶栏重复的标题及三处重复标签
           h("div", { class: "vodsub-header" }, [
             vod.poster
               ? h("img", {
@@ -577,33 +723,37 @@ export function register(ctx) {
                 })
               : null,
             h("div", { class: "vodsub-info" }, [
-              h("div", { class: "vodsub-title-row" }, [
-                h("h3", { class: "vodsub-title" }, vod.title),
-                h(Tag, { type: "info" }, () => vod.sourceName),
-                curP
-                  ? h(
-                      Tag,
-                      {
-                        type:
-                          curP.state === "ok"
-                            ? "success"
-                            : curP.state === "fail"
-                              ? "danger"
-                              : "default",
+              baseMetaParts.length > 0 || vod.remarks
+                ? h("div", { class: "vodsub-meta-row" }, [
+                    baseMetaParts.length > 0
+                      ? h("span", { class: "vodsub-meta-primary" }, baseMetaParts.join(" · "))
+                      : null,
+                    vod.remarks
+                      ? h("span", { class: "vodsub-remark-pill" }, vod.remarks)
+                      : null,
+                  ])
+                : null,
+              vod.actor
+                ? h(
+                    "div",
+                    { class: "vodsub-actor-line", title: `主演：${vod.actor}` },
+                    `主演：${vod.actor}`
+                  )
+                : null,
+              vod.blurb
+                ? h(
+                    "p",
+                    {
+                      class: ["vodsub-blurb", blurbExpanded.value ? "is-expanded" : ""],
+                      title: blurbExpanded.value ? "" : "点击展开完整简介",
+                      onClick: () => {
+                        blurbExpanded.value = !blurbExpanded.value
                       },
-                      () =>
-                        curP.state === "ok"
-                          ? `可用 · ${curP.message}`
-                          : curP.state === "fail"
-                            ? curP.message
-                            : "测速中..."
-                    )
-                  : null,
-              ]),
-              metaParts.length > 0 ? h("div", { class: "vodsub-meta" }, metaParts.join(" · ")) : null,
-              vod.actor ? h("div", { class: "vodsub-subline" }, `主演：${vod.actor}`) : null,
-              vod.blurb ? h("p", { class: "vodsub-blurb" }, vod.blurb) : null,
-              currentLine.value && currentLine.value.episodes.length > 0
+                    },
+                    vod.blurb
+                  )
+                : null,
+              episodes.length > 0
                 ? h("div", { class: "vodsub-primary-actions" }, [
                     h(
                       Button,
@@ -612,20 +762,38 @@ export function register(ctx) {
                         size: "small",
                         onClick: () => {
                           userManuallyPicked.value = true
-                          playEpisodes(vod, currentLine.value, 0)
+                          playEpisodes(vod, currentLine.value, resume ? resume.index : 0)
                         },
                       },
                       () =>
-                        currentLine.value.episodes.length > 1
-                          ? `立即播放（${currentLine.value.episodes[0].title}）`
-                          : "立即播放"
+                        resume
+                          ? episodes.length > 1
+                            ? `继续播放 · ${resume.ep.title}`
+                            : "继续播放"
+                          : episodes.length > 1
+                            ? `立即播放 · ${episodes[0].title}`
+                            : "立即播放"
                     ),
+                    hasNextEp
+                      ? h(
+                          Button,
+                          {
+                            variant: "default",
+                            size: "small",
+                            onClick: () => {
+                              userManuallyPicked.value = true
+                              playEpisodes(vod, currentLine.value, resume.index + 1)
+                            },
+                          },
+                          () => `下一集 (${episodes[resume.index + 1].title})`
+                        )
+                      : null,
                   ])
                 : null,
             ]),
           ]),
 
-          // 影片来源切换 & 实时可用性探测面板
+          // 影片来源切换 & 实时测速排序面板
           h("div", { class: "vodsub-section" }, [
             h("div", { class: "vodsub-section-head" }, [
               h("div", { class: "vodsub-section-title-wrap" }, [
@@ -633,7 +801,7 @@ export function register(ctx) {
                 matchingSources.value
                   ? h("span", { class: "vodsub-probe-summary" }, "正在匹配其他源...")
                   : probingCount.value > 0
-                    ? h("span", { class: "vodsub-probe-summary" }, `正在探测 (${probingCount.value})...`)
+                    ? h("span", { class: "vodsub-probe-summary" }, `测速中 (${probingCount.value})...`)
                     : h(
                         "span",
                         { class: "vodsub-probe-summary" },
@@ -663,14 +831,14 @@ export function register(ctx) {
                     disabled: probingCount.value > 0,
                     onClick: () => probeAllVariants(true),
                   },
-                  probingCount.value > 0 ? "探测中" : "重新探测"
+                  probingCount.value > 0 ? "探测中" : "重新测速"
                 ),
               ]),
             ]),
             h(
               "div",
               { class: "vodsub-source-list" },
-              variants.value.map((v) => {
+              sortedVariants.value.map((v) => {
                 const p = probeState[v.id]
                 const isActive = v.id === vod.id
                 const statusClass = p
@@ -699,7 +867,7 @@ export function register(ctx) {
                   [
                     h("span", { class: ["vodsub-status-dot", statusClass] }),
                     h("span", { class: "vodsub-variant-name" }, v.sourceName),
-                    v.remarks
+                    v.remarks && variants.value.length > 1
                       ? h("span", { class: "vodsub-variant-remark" }, v.remarks)
                       : null,
                     p
@@ -715,36 +883,63 @@ export function register(ctx) {
             ),
           ]),
 
-          // 线路与选集
+          // 线路与分段选集
           h("div", { class: "vodsub-section" }, [
             loadingDetail.value && (!vod.lines || vod.lines.length === 0)
               ? h("div", { class: "vodsub-loading" }, [h(Loading, { class: "vodsub-spinner" })])
-              : lineTabs.value.length === 0
+              : visibleLines.value.length === 0
                 ? h(EmptyState, {
                     title: "该来源暂无可直连播放的剧集",
                     description:
                       availableVariants.value.length > 0
                         ? "上方已探测到其他可用来源，点击绿色来源即可切换播放。"
-                        : "可以尝试点击「重新探测」或在右上角订阅设置中添加更多源。",
+                        : "可以尝试点击「重新测速」或在右上角设置中添加更多源。",
                   })
                 : h("div", { class: "vodsub-lines" }, [
-                    h("div", { class: "vodsub-lines-head" }, [
-                      lineTabs.value.length > 1
-                        ? h("div", { class: "vodsub-lines-tabs" }, [
-                            h(Tabs, {
-                              modelValue: activeLineIdx.value,
-                              items: lineTabs.value,
-                              "onUpdate:modelValue": (val) => {
-                                activeLineIdx.value = val
-                              },
-                            }),
-                          ])
-                        : h(
-                            "span",
-                            { class: "vodsub-section-label" },
-                            `选集（${currentLine.value ? currentLine.value.episodes.length : 0}）`
-                          ),
-                      currentLine.value && currentLine.value.episodes.length > 12
+                    // 仅当存在多条有效直连线路时才展示线路 Tab
+                    lineTabs.value.length > 1
+                      ? h("div", { class: "vodsub-lines-tabs" }, [
+                          h(Tabs, {
+                            modelValue: activeLineKey.value,
+                            items: lineTabs.value,
+                            "onUpdate:modelValue": (val) => {
+                              activeLineKey.value = val
+                              userPickedChunk.value = false
+                            },
+                          }),
+                        ])
+                      : null,
+
+                    // 选集头部：集数统计 + 分段区间 (1-30 / 31-60) + 正倒序
+                    h("div", { class: "vodsub-ep-header" }, [
+                      h("div", { class: "vodsub-ep-header-left" }, [
+                        h("span", { class: "vodsub-section-label" }, `选集（${episodes.length}）`),
+                        episodeChunks.value.length > 0
+                          ? h(
+                              "div",
+                              { class: "vodsub-range-bar" },
+                              episodeChunks.value.map((chunk) =>
+                                h(
+                                  "button",
+                                  {
+                                    key: chunk.idx,
+                                    type: "button",
+                                    class: [
+                                      "vodsub-range-pill",
+                                      activeChunkIdx.value === chunk.idx ? "is-active" : "",
+                                    ],
+                                    onClick: () => {
+                                      userPickedChunk.value = true
+                                      activeChunkIdx.value = chunk.idx
+                                    },
+                                  },
+                                  chunk.label
+                                )
+                              )
+                            )
+                          : null,
+                      ]),
+                      episodes.length > 10
                         ? h(
                             "button",
                             {
@@ -758,17 +953,19 @@ export function register(ctx) {
                           )
                         : null,
                     ]),
+
                     h(
                       "div",
                       { class: "vodsub-episodes" },
-                      displayedEpisodes.value.map(({ ep, originalIndex }) =>
-                        h(
+                      displayedEpisodes.value.map(({ ep, originalIndex }) => {
+                        const isWatched = Boolean(resume && resume.index === originalIndex)
+                        return h(
                           "button",
                           {
                             key: ep.id,
                             type: "button",
-                            class: "vodsub-ep-btn",
-                            title: ep.title,
+                            class: ["vodsub-ep-btn", isWatched ? "is-current" : ""],
+                            title: isWatched ? `${ep.title}（上次观看）` : ep.title,
                             onClick: () => {
                               userManuallyPicked.value = true
                               playEpisodes(vod, currentLine.value, originalIndex)
@@ -776,7 +973,7 @@ export function register(ctx) {
                           },
                           ep.title
                         )
-                      )
+                      })
                     ),
                   ]),
           ]),
@@ -1614,7 +1811,12 @@ export function register(ctx) {
         const it = props.item
         const variantCount = Array.isArray(it.variants) ? it.variants.length : 1
         const badge = variantCount > 1 ? `${variantCount} 个源` : it.sourceName || ""
-        const subtitleParts = [it.year, it.typeName].filter(Boolean)
+        const prog = sharedProgressMap.value[normalizeTitleKey(it.title)]
+        const watchedLabel =
+          prog && prog.episodeTitle && (it.episodeCount > 1 || prog.episodeIndex > 0)
+            ? `看至${prog.episodeTitle}`
+            : ""
+        const subtitleParts = [watchedLabel, it.year, it.typeName].filter(Boolean)
         return h(PosterCard, {
           title: it.title,
           subtitle: subtitleParts.join(" · ") || it.sourceName,

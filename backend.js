@@ -4,9 +4,11 @@ const USER_CONFIG_KEY = "vod_sub:user_config_v1"
 const LEGACY_SUB_CACHE_KEY = "vod_sub:remote_sources_v1"
 const SUB_CACHE_V2_KEY = "vod_sub:sub_cache_v2"
 const PROBE_CACHE_KEY = "vod_sub:probe_cache_v1"
+const WATCH_PROGRESS_KEY = "vod_sub:watch_progress_v1"
 
 const SUB_CACHE_TTL_SEC = 1800
 const PROBE_CACHE_TTL_SEC = 1800
+const MAX_WATCH_PROGRESS_ENTRIES = 200
 const FETCH_BATCH_SIZE = 8
 const DEFAULT_UA = "Mozilla/5.0 (compatible; lzc-movie-plugin/1.2)"
 
@@ -229,6 +231,46 @@ function updateProbeCache(entries) {
   }
   host.kv.set(PROBE_CACHE_KEY, merged, { scope: "user", ttlSec: PROBE_CACHE_TTL_SEC })
   return merged
+}
+
+function readWatchProgressMap() {
+  const res = host.kv.get(WATCH_PROGRESS_KEY, { scope: "user" })
+  if (res && res.found && res.value && typeof res.value === "object" && !Array.isArray(res.value)) {
+    return { ...res.value }
+  }
+  return {}
+}
+
+function saveWatchProgressRecord(payload) {
+  const p = payload || {}
+  const title = String(p.title || "").trim()
+  const titleKey = String(p.titleKey || "").trim() || normalizeTitleForMatch(title)
+  if (!titleKey) return readWatchProgressMap()
+
+  const current = readWatchProgressMap()
+  current[titleKey] = {
+    title,
+    sourceKey: String(p.sourceKey || "").trim(),
+    sourceName: String(p.sourceName || "").trim(),
+    vodId: String(p.vodId || "").trim(),
+    lineName: String(p.lineName || "").trim(),
+    episodeIndex: clampInt(p.episodeIndex, 0, 0, 10000),
+    episodeTitle: String(p.episodeTitle || "").trim(),
+    updatedAt: Date.now(),
+  }
+  const keys = Object.keys(current)
+  if (keys.length > MAX_WATCH_PROGRESS_ENTRIES) {
+    keys
+      .sort(
+        (a, b) =>
+          Number((current[a] && current[a].updatedAt) || 0) -
+          Number((current[b] && current[b].updatedAt) || 0)
+      )
+      .slice(0, keys.length - MAX_WATCH_PROGRESS_ENTRIES)
+      .forEach((k) => delete current[k])
+  }
+  host.kv.set(WATCH_PROGRESS_KEY, current, { scope: "user" })
+  return current
 }
 
 function makeSourceKey(api, fallbackKey, index) {
@@ -654,6 +696,7 @@ function assembleState(cfg, cacheMap, probeMap) {
     allSources: dedupedAll,
     sources: enabledSources,
     probeMap,
+    watchProgress: readWatchProgressMap(),
     remoteError: errorMessages.join("；"),
     syncedAt: latestSyncedAt,
     hasConfig: Boolean(cfg.subscriptions.length > 0 || cfg.customSources),
@@ -739,6 +782,17 @@ function normalizeTitleForMatch(title) {
     .replace(/[\s·\-_:：()（）【】[\]《》"'“”‘’!！?？,，.。]+/g, "")
 }
 
+function isWebPlayerPageUrl(url) {
+  return (
+    /\.(html?|shtml)(\?|$)/i.test(url) ||
+    /\/share\/[A-Za-z0-9_-]{6,}(\?|$)/i.test(url)
+  )
+}
+
+function isDirectMediaStreamUrl(url) {
+  return /\.(m3u8|mp4|mkv|flv|ts|webm|m4v)(\?|$)/i.test(url)
+}
+
 function parsePlayLines(vodPlayFrom, vodPlayUrl) {
   const fromList = String(vodPlayFrom || "")
     .split("$$$")
@@ -765,7 +819,9 @@ function parsePlayLines(vodPlayFrom, vodPlayUrl) {
         playUrl = seg.slice(dollarIdx + 1).trim()
       }
       if (!/^https?:\/\//i.test(playUrl)) continue
-      if (/\.(m3u8|mp4|mkv|flv|ts)(\?|$)/i.test(playUrl) || /m3u8/i.test(lineName)) {
+      const isDirect = isDirectMediaStreamUrl(playUrl)
+      if (!isDirect && isWebPlayerPageUrl(playUrl)) continue
+      if (isDirect || /m3u8|mp4/i.test(lineName)) {
         hasDirectStream = true
       }
       episodes.push({
@@ -778,13 +834,17 @@ function parsePlayLines(vodPlayFrom, vodPlayUrl) {
     if (episodes.length > 0) {
       lines.push({
         name: lineName,
-        isM3u8: hasDirectStream || /m3u8/i.test(lineName),
+        isM3u8: hasDirectStream,
         episodes,
       })
     }
   }
 
-  lines.sort((a, b) => Number(b.isM3u8) - Number(a.isM3u8))
+  // 若该源已提供 m3u8/mp4 直连流线路，自动剔除网页解析类线路（如 hnyun / lzyun / kkyun）
+  const directLines = lines.filter((l) => l.isM3u8)
+  if (directLines.length > 0) {
+    return directLines
+  }
   return lines
 }
 
@@ -1614,6 +1674,11 @@ module.exports = {
         throw new Error("未获取到影片详情")
       }
       return normalizeVodItem(raw, src)
+    },
+
+    async saveWatchProgress(payload) {
+      const watchProgress = saveWatchProgressRecord(payload || {})
+      return { ok: true, watchProgress }
     },
   },
 }
