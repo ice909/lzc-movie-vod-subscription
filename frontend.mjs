@@ -60,6 +60,23 @@ function formatSyncTime(ts) {
   }
 }
 
+function formatDurationClock(sec) {
+  const total = Math.max(0, Math.floor(Number(sec) || 0))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  const mm = String(m).padStart(2, "0")
+  const ss = String(s).padStart(2, "0")
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`
+}
+
+function isNearEpisodeCompletion(positionSec, durationSec) {
+  const pos = Number(positionSec) || 0
+  const dur = Number(durationSec) || 0
+  if (dur <= 0 || pos <= 0) return false
+  return (dur >= 90 && pos >= dur - 35 && pos / dur >= 0.92) || pos / dur >= 0.96
+}
+
 function formatSubDisplayName(sub) {
   const rawName = String((sub && sub.name) || "").trim()
   const rawUrl = String((sub && sub.url) || "").trim()
@@ -193,6 +210,36 @@ function renderBoltIcon() {
   )
 }
 
+function renderHistoryIcon() {
+  return h(
+    "svg",
+    {
+      class: "vodsub-svg-icon",
+      width: "13",
+      height: "13",
+      viewBox: "0 0 16 16",
+      fill: "none",
+      "aria-hidden": "true",
+    },
+    [
+      h("circle", {
+        cx: "8",
+        cy: "8",
+        r: "5.8",
+        stroke: "currentColor",
+        "stroke-width": "1.4",
+      }),
+      h("path", {
+        d: "M8 4.8V8.2L10.4 9.7",
+        stroke: "currentColor",
+        "stroke-width": "1.4",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+      }),
+    ]
+  )
+}
+
 async function runConcurrentPool(items, concurrency, worker, shouldStop) {
   let cursor = 0
   const limit = Math.max(1, Math.min(concurrency, items.length))
@@ -247,8 +294,8 @@ export function register(ctx) {
     if (res.probeMap && typeof res.probeMap === "object") {
       sharedProbeMap.value = { ...sharedProbeMap.value, ...res.probeMap }
     }
-    if (res.watchProgress && typeof res.watchProgress === "object") {
-      sharedProgressMap.value = { ...sharedProgressMap.value, ...res.watchProgress }
+    if (res.watchProgress && typeof res.watchProgress === "object" && !Array.isArray(res.watchProgress)) {
+      sharedProgressMap.value = { ...res.watchProgress }
     }
     if (typeof res.syncedAt === "number") sharedSyncedAt.value = res.syncedAt
     if (typeof res.remoteError === "string") sharedRemoteError.value = res.remoteError
@@ -277,22 +324,53 @@ export function register(ctx) {
     )
   }
 
-  function recordWatchProgress(vod, line, episodeIndex) {
+  function recordWatchProgress(vod, line, episodeIndex, extra = {}) {
     if (!vod || !vod.title) return
     const episodes = Array.isArray(line && line.episodes) ? line.episodes : []
     const ep = episodes[episodeIndex]
     if (!ep) return
     const titleKey = normalizeTitleKey(vod.title)
     if (!titleKey) return
+
+    const prev = sharedProgressMap.value[titleKey] || {}
+    const sameEpisode =
+      prev.episodeIndex === episodeIndex &&
+      (!prev.episodeTitle || prev.episodeTitle === ep.title)
+
+    const positionSec =
+      extra.positionSec !== undefined && Number.isFinite(Number(extra.positionSec))
+        ? Math.max(0, Math.floor(Number(extra.positionSec)))
+        : sameEpisode
+          ? Math.max(0, Math.floor(Number(prev.positionSec || 0)))
+          : 0
+    const durationSec =
+      extra.durationSec !== undefined && Number.isFinite(Number(extra.durationSec)) && Number(extra.durationSec) > 0
+        ? Math.max(0, Math.floor(Number(extra.durationSec)))
+        : sameEpisode
+          ? Math.max(0, Math.floor(Number(prev.durationSec || 0)))
+          : 0
+
     const entry = {
       titleKey,
       title: vod.title,
+      poster: vod.poster || prev.poster || "",
+      year: vod.year || prev.year || "",
+      area: vod.area || prev.area || "",
+      typeName: vod.typeName || prev.typeName || "",
+      remarks: vod.remarks || prev.remarks || "",
+      episodeCount: Math.max(
+        episodes.length,
+        Number(vod.episodeCount || 0),
+        Number(prev.episodeCount || 0)
+      ),
       sourceKey: vod.sourceKey,
-      sourceName: vod.sourceName,
+      sourceName: vod.sourceName || prev.sourceName || "",
       vodId: vod.vodId,
-      lineName: (line && line.name) || "",
+      lineName: (line && line.name) || prev.lineName || "",
       episodeIndex,
       episodeTitle: ep.title,
+      positionSec,
+      durationSec,
       updatedAt: Date.now(),
     }
     sharedProgressMap.value = {
@@ -302,15 +380,32 @@ export function register(ctx) {
     void ctx.plugin.invoke("saveWatchProgress", entry).catch(() => {})
   }
 
-  async function playEpisodes(vod, line, episodeIndex) {
+  async function playEpisodes(vod, line, episodeIndex, opts = {}) {
     const episodes = Array.isArray(line && line.episodes) ? line.episodes : []
     if (episodes.length === 0) {
       ctx.ui.toast.warning("该线路暂无可播放剧集")
       return
     }
 
+    const restart = Boolean(opts && opts.restart)
     const safeIndex = Math.max(0, Math.min(episodeIndex, episodes.length - 1))
-    recordWatchProgress(vod, line, safeIndex)
+    const targetEp = episodes[safeIndex]
+    const titleKey = normalizeTitleKey(vod && vod.title)
+    const prevProg = titleKey ? sharedProgressMap.value[titleKey] : null
+    const isSavedEpisode = Boolean(
+      prevProg &&
+        ((prevProg.episodeTitle && targetEp && prevProg.episodeTitle === targetEp.title) ||
+          prevProg.episodeIndex === safeIndex)
+    )
+    const savedPos = isSavedEpisode ? Math.max(0, Math.floor(Number(prevProg.positionSec || 0))) : 0
+    const savedDur = isSavedEpisode ? Math.max(0, Math.floor(Number(prevProg.durationSec || 0))) : 0
+    const resumeSec =
+      !restart && savedPos >= 5 && !isNearEpisodeCompletion(savedPos, savedDur) ? savedPos : 0
+
+    recordWatchProgress(vod, line, safeIndex, {
+      positionSec: resumeSec,
+      durationSec: resumeSec > 0 ? savedDur : 0,
+    })
 
     let sliceStart = 0
     if (episodes.length > MAX_PLAYLIST_ITEMS) {
@@ -322,16 +417,46 @@ export function register(ctx) {
     const sliced = episodes.slice(sliceStart, sliceStart + MAX_PLAYLIST_ITEMS)
     const startIndex = Math.max(0, safeIndex - sliceStart)
 
+    const itemMetaById = new Map()
+    const playItems = sliced.map((ep, idx) => {
+      const itemId = `${vod.sourceKey}_${vod.vodId}_${ep.id}`
+      const globalIndex = sliceStart + idx
+      itemMetaById.set(itemId, { ep, globalIndex })
+      const isResumeTarget = idx === startIndex && resumeSec > 0
+      return {
+        id: itemId,
+        title: episodes.length > 1 ? `${vod.title} - ${ep.title}` : vod.title,
+        url: ep.url,
+        logo: vod.poster || undefined,
+        isLive: false,
+        ...(isResumeTarget ? { startTime: resumeSec } : {}),
+        ...(isResumeTarget && savedDur > 0 ? { duration: savedDur } : {}),
+      }
+    })
+
     try {
       await ctx.player.playCustomStream({
-        items: sliced.map((ep) => ({
-          id: `${vod.sourceKey}_${vod.vodId}_${ep.id}`,
-          title: episodes.length > 1 ? `${vod.title} - ${ep.title}` : vod.title,
-          url: ep.url,
-          logo: vod.poster || undefined,
-          isLive: false,
-        })),
+        items: playItems,
         startIndex,
+        onProgress: (ev) => {
+          if (!ev || !ev.itemId) return
+          const meta = itemMetaById.get(ev.itemId)
+          if (meta) {
+            recordWatchProgress(vod, line, meta.globalIndex, {
+              positionSec: ev.positionSec,
+              durationSec: ev.durationSec,
+            })
+          }
+          if (ev.trigger === "episode-switch" && ev.nextItemId) {
+            const nextMeta = itemMetaById.get(ev.nextItemId)
+            if (nextMeta) {
+              recordWatchProgress(vod, line, nextMeta.globalIndex, {
+                positionSec: 0,
+                durationSec: 0,
+              })
+            }
+          }
+        },
       })
     } catch (err) {
       ctx.ui.toast.error(
@@ -369,6 +494,7 @@ export function register(ctx) {
       const matchingSources = ref(false)
       const probingCount = ref(0)
       const userManuallyPicked = ref(false)
+      const userPickedLine = ref(false)
       const userPickedChunk = ref(false)
       const detailCache = ref({})
       const probeState = reactive({})
@@ -510,6 +636,21 @@ export function register(ctx) {
           activeChunkIdx.value = 0
         }
       }
+
+      watch(
+        visibleLines,
+        (lines) => {
+          if (userPickedLine.value || !lines || lines.length === 0) return
+          const prog = savedProgress.value
+          if (prog && prog.lineName) {
+            const matched = lines.find((d) => d.line.name === prog.lineName)
+            if (matched && activeLineKey.value !== matched.key) {
+              activeLineKey.value = matched.key
+            }
+          }
+        },
+        { immediate: true }
+      )
 
       watch(
         () => [currentLine.value, resumeEpisode.value && resumeEpisode.value.index],
@@ -687,6 +828,7 @@ export function register(ctx) {
 
       watch(activeSourceId, () => {
         activeLineKey.value = "0"
+        userPickedLine.value = false
         userPickedChunk.value = false
         void ensureDetail(currentVod.value)
       })
@@ -707,9 +849,106 @@ export function register(ctx) {
         const vod = currentVod.value
         const baseMetaParts = [vod.year, vod.area, vod.typeName].filter(Boolean)
         const best = fastestVariant.value
+        const prog = savedProgress.value
         const resume = resumeEpisode.value
         const episodes = currentLine.value ? currentLine.value.episodes : []
         const hasNextEp = Boolean(resume && resume.index + 1 < episodes.length)
+        const resumePos =
+          resume && prog ? Math.max(0, Math.floor(Number(prog.positionSec || 0))) : 0
+        const resumeDur =
+          resume && prog ? Math.max(0, Math.floor(Number(prog.durationSec || 0))) : 0
+        const nearEnd = Boolean(resume && isNearEpisodeCompletion(resumePos, resumeDur))
+        const hasBreakpoint = resumePos >= 5 && !nearEnd
+        const resumeClock = hasBreakpoint ? formatDurationClock(resumePos) : ""
+
+        const renderPrimaryActions = () => {
+          if (episodes.length === 0) return null
+          if (resume && nearEnd && hasNextEp) {
+            const nextEp = episodes[resume.index + 1]
+            return h("div", { class: "vodsub-primary-actions" }, [
+              h(
+                Button,
+                {
+                  variant: "primary",
+                  size: "small",
+                  onClick: () => {
+                    userManuallyPicked.value = true
+                    playEpisodes(vod, currentLine.value, resume.index + 1)
+                  },
+                },
+                () => `继续播放 · 下一集 (${nextEp.title})`
+              ),
+              h(
+                Button,
+                {
+                  variant: "default",
+                  size: "small",
+                  onClick: () => {
+                    userManuallyPicked.value = true
+                    playEpisodes(vod, currentLine.value, resume.index, { restart: true })
+                  },
+                },
+                () => `重播 ${resume.ep.title}`
+              ),
+            ])
+          }
+
+          return h("div", { class: "vodsub-primary-actions" }, [
+            h(
+              Button,
+              {
+                variant: "primary",
+                size: "small",
+                onClick: () => {
+                  userManuallyPicked.value = true
+                  playEpisodes(vod, currentLine.value, resume ? resume.index : 0)
+                },
+              },
+              () => {
+                if (!resume) {
+                  return episodes.length > 1 ? `立即播放 · ${episodes[0].title}` : "立即播放"
+                }
+                if (episodes.length > 1) {
+                  return resumeClock
+                    ? `继续播放 · ${resume.ep.title} ${resumeClock}`
+                    : `继续播放 · ${resume.ep.title}`
+                }
+                return resumeClock ? `继续播放 · ${resumeClock}` : "继续播放"
+              }
+            ),
+            hasNextEp
+              ? h(
+                  Button,
+                  {
+                    variant: "default",
+                    size: "small",
+                    onClick: () => {
+                      userManuallyPicked.value = true
+                      playEpisodes(vod, currentLine.value, resume.index + 1)
+                    },
+                  },
+                  () =>
+                    hasBreakpoint
+                      ? "下一集"
+                      : `下一集 (${episodes[resume.index + 1].title})`
+                )
+              : null,
+            resume && (hasBreakpoint || nearEnd)
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "vodsub-link-btn vodsub-restart-btn",
+                    onClick: () => {
+                      userManuallyPicked.value = true
+                      playEpisodes(vod, currentLine.value, resume.index, { restart: true })
+                    },
+                  },
+                  "从头播放"
+                )
+              : null,
+          ])
+        }
 
         return h("div", { class: "vodsub-dialog" }, [
           // 紧凑无冗余头部：去除与弹窗顶栏重复的标题及三处重复标签
@@ -753,43 +992,7 @@ export function register(ctx) {
                     vod.blurb
                   )
                 : null,
-              episodes.length > 0
-                ? h("div", { class: "vodsub-primary-actions" }, [
-                    h(
-                      Button,
-                      {
-                        variant: "primary",
-                        size: "small",
-                        onClick: () => {
-                          userManuallyPicked.value = true
-                          playEpisodes(vod, currentLine.value, resume ? resume.index : 0)
-                        },
-                      },
-                      () =>
-                        resume
-                          ? episodes.length > 1
-                            ? `继续播放 · ${resume.ep.title}`
-                            : "继续播放"
-                          : episodes.length > 1
-                            ? `立即播放 · ${episodes[0].title}`
-                            : "立即播放"
-                    ),
-                    hasNextEp
-                      ? h(
-                          Button,
-                          {
-                            variant: "default",
-                            size: "small",
-                            onClick: () => {
-                              userManuallyPicked.value = true
-                              playEpisodes(vod, currentLine.value, resume.index + 1)
-                            },
-                          },
-                          () => `下一集 (${episodes[resume.index + 1].title})`
-                        )
-                      : null,
-                  ])
-                : null,
+              renderPrimaryActions(),
             ]),
           ]),
 
@@ -903,6 +1106,7 @@ export function register(ctx) {
                             modelValue: activeLineKey.value,
                             items: lineTabs.value,
                             "onUpdate:modelValue": (val) => {
+                              userPickedLine.value = true
                               activeLineKey.value = val
                               userPickedChunk.value = false
                             },
@@ -959,19 +1163,36 @@ export function register(ctx) {
                       { class: "vodsub-episodes" },
                       displayedEpisodes.value.map(({ ep, originalIndex }) => {
                         const isWatched = Boolean(resume && resume.index === originalIndex)
+                        const pct =
+                          isWatched && resumeDur > 0 && resumePos > 0
+                            ? Math.max(6, Math.min(100, Math.round((resumePos / resumeDur) * 100)))
+                            : 0
+                        const tip = isWatched
+                          ? resumeClock
+                            ? `${ep.title}（上次看至 ${resumeClock}）`
+                            : `${ep.title}（上次观看）`
+                          : ep.title
                         return h(
                           "button",
                           {
                             key: ep.id,
                             type: "button",
                             class: ["vodsub-ep-btn", isWatched ? "is-current" : ""],
-                            title: isWatched ? `${ep.title}（上次观看）` : ep.title,
+                            title: tip,
                             onClick: () => {
                               userManuallyPicked.value = true
                               playEpisodes(vod, currentLine.value, originalIndex)
                             },
                           },
-                          ep.title
+                          [
+                            h("span", { class: "vodsub-ep-label" }, ep.title),
+                            pct > 0
+                              ? h("span", {
+                                  class: "vodsub-ep-progress",
+                                  style: { width: `${pct}%` },
+                                })
+                              : null,
+                          ]
                         )
                       })
                     ),
@@ -1805,19 +2026,40 @@ export function register(ctx) {
     name: "VodSubPosterCard",
     props: {
       item: { type: Object, required: true },
+      removable: { type: Boolean, default: false },
+      onRemove: { type: Function, default: null },
     },
     setup(props) {
       return () => {
         const it = props.item
         const variantCount = Array.isArray(it.variants) ? it.variants.length : 1
         const badge = variantCount > 1 ? `${variantCount} 个源` : it.sourceName || ""
-        const prog = sharedProgressMap.value[normalizeTitleKey(it.title)]
-        const watchedLabel =
-          prog && prog.episodeTitle && (it.episodeCount > 1 || prog.episodeIndex > 0)
-            ? `看至${prog.episodeTitle}`
-            : ""
+        const tKey = it.titleKey || normalizeTitleKey(it.title)
+        const prog = tKey ? sharedProgressMap.value[tKey] : null
+        let watchedLabel = ""
+        if (prog) {
+          const pos = Math.max(0, Math.floor(Number(prog.positionSec || 0)))
+          const dur = Math.max(0, Math.floor(Number(prog.durationSec || 0)))
+          const nearEnd = isNearEpisodeCompletion(pos, dur)
+          const clock = pos >= 5 && !nearEnd ? formatDurationClock(pos) : ""
+          const isMulti =
+            it.episodeCount > 1 ||
+            Number(prog.episodeCount || 0) > 1 ||
+            Number(prog.episodeIndex || 0) > 0
+          if (isMulti && prog.episodeTitle) {
+            watchedLabel = nearEnd
+              ? `已看完${prog.episodeTitle}`
+              : clock
+                ? `看至${prog.episodeTitle} ${clock}`
+                : `看至${prog.episodeTitle}`
+          } else if (nearEnd) {
+            watchedLabel = "已看完"
+          } else if (clock) {
+            watchedLabel = `看至 ${clock}`
+          }
+        }
         const subtitleParts = [watchedLabel, it.year, it.typeName].filter(Boolean)
-        return h(PosterCard, {
+        const card = h(PosterCard, {
           title: it.title,
           subtitle: subtitleParts.join(" · ") || it.sourceName,
           poster: it.poster,
@@ -1825,6 +2067,30 @@ export function register(ctx) {
           meta: it.remarks || (it.episodeCount > 1 ? `共${it.episodeCount}集` : ""),
           onClick: () => openVodDetail(it),
         })
+
+        if (!props.removable) {
+          return card
+        }
+        return h("div", { class: "vodsub-card-wrap" }, [
+          card,
+          h(
+            "button",
+            {
+              type: "button",
+              class: "vodsub-card-remove",
+              title: "移除此条观看记录",
+              "aria-label": "移除此条观看记录",
+              onClick: (e) => {
+                e.stopPropagation()
+                e.preventDefault()
+                if (typeof props.onRemove === "function") {
+                  props.onRemove(it)
+                }
+              },
+            },
+            "×"
+          ),
+        ])
       }
     },
   })
@@ -1843,6 +2109,7 @@ export function register(ctx) {
       const searchFocused = ref(false)
       const mobileSearchOpen = ref(false)
       const selectedSource = ref("")
+      const viewMode = ref("browse") // "browse" | "history"
       const activeBrowseSourceKey = ref("")
       const activeBrowseSourceName = ref("")
 
@@ -1868,6 +2135,42 @@ export function register(ctx) {
           return groupByTitle(rawItems.value)
         }
         return rawItems.value
+      })
+
+      const historyItems = computed(() => {
+        const map = sharedProgressMap.value || {}
+        return Object.entries(map)
+          .filter(([, entry]) => entry && entry.title && entry.sourceKey && entry.vodId)
+          .sort((a, b) => Number(b[1].updatedAt || 0) - Number(a[1].updatedAt || 0))
+          .map(([tKey, entry]) => ({
+            id: `history:${tKey}`,
+            vodId: entry.vodId,
+            sourceKey: entry.sourceKey,
+            sourceName: entry.sourceName || "",
+            title: entry.title,
+            titleKey: entry.titleKey || tKey,
+            poster: entry.poster || "",
+            remarks: entry.remarks || "",
+            year: entry.year || "",
+            area: entry.area || "",
+            typeName: entry.typeName || "",
+            episodeCount: Number(entry.episodeCount || 0),
+            variants: [
+              {
+                id: `${entry.sourceKey}:${entry.vodId}`,
+                vodId: entry.vodId,
+                sourceKey: entry.sourceKey,
+                sourceName: entry.sourceName || "",
+                title: entry.title,
+                poster: entry.poster || "",
+                remarks: entry.remarks || "",
+                year: entry.year || "",
+                area: entry.area || "",
+                typeName: entry.typeName || "",
+                episodeCount: Number(entry.episodeCount || 0),
+              },
+            ],
+          }))
       })
 
       const sourceOptions = computed(() => {
@@ -2065,6 +2368,9 @@ export function register(ctx) {
         }
         const run = () => {
           const nextKw = keyword.value.trim()
+          if (nextKw && viewMode.value === "history") {
+            viewMode.value = "browse"
+          }
           if (nextKw === submittedKeyword.value && initialized.value && !immediate) return
           submittedKeyword.value = nextKw
           void fetchItems(true)
@@ -2085,6 +2391,41 @@ export function register(ctx) {
         if (submittedKeyword.value) {
           submittedKeyword.value = ""
           void fetchItems(true)
+        }
+      }
+
+      async function handleRemoveHistoryItem(item) {
+        const tKey = (item && item.titleKey) || normalizeTitleKey(item && item.title)
+        if (!tKey) return
+        const next = { ...sharedProgressMap.value }
+        delete next[tKey]
+        sharedProgressMap.value = next
+        try {
+          const res = await ctx.plugin.invoke("removeWatchProgress", {
+            titleKey: tKey,
+            title: item.title,
+          })
+          syncSharedState(res, false)
+        } catch {
+          // ignore
+        }
+      }
+
+      async function handleClearAllHistory() {
+        if (historyItems.value.length === 0) return
+        const ok = await ctx.ui.confirm({
+          title: "清空观看历史",
+          message: `确定清空全部 ${historyItems.value.length} 条播放记录吗？`,
+          confirmText: "清空",
+        })
+        if (!ok) return
+        sharedProgressMap.value = {}
+        try {
+          const res = await ctx.plugin.invoke("clearWatchProgress")
+          syncSharedState(res, false)
+          ctx.ui.toast.success("已清空观看历史")
+        } catch (err) {
+          ctx.ui.toast.error(err && err.message ? err.message : "清空失败")
         }
       }
 
@@ -2322,151 +2663,259 @@ export function register(ctx) {
               ])
             : null,
 
-          // 顶部来源下拉框 + 快速测速入口
-          sharedSources.value.length > 0
+          // 顶部来源下拉框 + 快速测速入口 + 观看历史入口
+          sharedSources.value.length > 0 || historyItems.value.length > 0
             ? h("div", { class: "vodsub-subbar" }, [
                 h("div", { class: "vodsub-subbar-left" }, [
-                  h("div", { class: "vodsub-source-select" }, [
-                    h(Select, {
-                      modelValue: selectedSource.value,
-                      options: sourceOptions.value,
-                      "onUpdate:modelValue": (v) => {
-                        selectedSource.value = String(v || "")
-                      },
-                    }),
-                  ]),
+                  sharedSources.value.length > 0
+                    ? h("div", { class: "vodsub-source-select" }, [
+                        h(Select, {
+                          modelValue: selectedSource.value,
+                          options: sourceOptions.value,
+                          "onUpdate:modelValue": (v) => {
+                            viewMode.value = "browse"
+                            selectedSource.value = String(v || "")
+                          },
+                        }),
+                      ])
+                    : null,
+                  sharedSources.value.length > 0
+                    ? h(
+                        "button",
+                        {
+                          type: "button",
+                          class: "vodsub-probe-quick-btn",
+                          disabled: quickProbing.value,
+                          title: "探测前排订阅源延迟并自动优选",
+                          onClick: handleQuickProbeTopSources,
+                        },
+                        [
+                          renderBoltIcon(),
+                          h("span", quickProbing.value ? "测速中..." : "测速优选"),
+                        ]
+                      )
+                    : null,
                   h(
                     "button",
                     {
                       type: "button",
-                      class: "vodsub-probe-quick-btn",
-                      disabled: quickProbing.value,
-                      title: "探测前排订阅源延迟并自动优选",
-                      onClick: handleQuickProbeTopSources,
+                      class: [
+                        "vodsub-probe-quick-btn",
+                        viewMode.value === "history" ? "is-active" : "",
+                      ],
+                      title: "查看观看历史与断点续播",
+                      onClick: () => {
+                        viewMode.value = viewMode.value === "history" ? "browse" : "history"
+                        if (viewMode.value === "browse") {
+                          void nextTick(() => {
+                            setupInfiniteObserver()
+                            maybeFillViewport()
+                          })
+                        }
+                      },
                     },
                     [
-                      renderBoltIcon(),
-                      h("span", quickProbing.value ? "测速中..." : "测速优选"),
+                      renderHistoryIcon(),
+                      h("span", "观看历史"),
+                      historyItems.value.length > 0
+                        ? h(
+                            "span",
+                            { class: "vodsub-subbar-badge" },
+                            String(historyItems.value.length)
+                          )
+                        : null,
                     ]
                   ),
                 ]),
-                submittedKeyword.value
+                viewMode.value === "history"
                   ? h("div", { class: "vodsub-subbar-right" }, [
                       h("div", { class: "vodsub-active-query" }, [
-                        h("span", `搜索「${submittedKeyword.value}」`),
+                        h("span", `共 ${historyItems.value.length} 条记录`),
+                        historyItems.value.length > 0
+                          ? h(
+                              "button",
+                              {
+                                type: "button",
+                                class: "vodsub-link-btn is-danger",
+                                onClick: handleClearAllHistory,
+                              },
+                              "清空记录"
+                            )
+                          : null,
                         h(
                           "button",
                           {
                             type: "button",
                             class: "vodsub-link-btn",
-                            onClick: clearSearch,
+                            onClick: () => {
+                              viewMode.value = "browse"
+                              void nextTick(() => {
+                                setupInfiniteObserver()
+                                maybeFillViewport()
+                              })
+                            },
                           },
-                          "返回最新"
+                          "返回列表"
                         ),
                       ]),
                     ])
-                  : null,
+                  : submittedKeyword.value
+                    ? h("div", { class: "vodsub-subbar-right" }, [
+                        h("div", { class: "vodsub-active-query" }, [
+                          h("span", `搜索「${submittedKeyword.value}」`),
+                          h(
+                            "button",
+                            {
+                              type: "button",
+                              class: "vodsub-link-btn",
+                              onClick: clearSearch,
+                            },
+                            "返回最新"
+                          ),
+                        ]),
+                      ])
+                    : null,
               ])
             : null,
 
-          notice.value ? h("div", { class: "vodsub-notice" }, notice.value) : null,
+          viewMode.value !== "history" && notice.value
+            ? h("div", { class: "vodsub-notice" }, notice.value)
+            : null,
 
-          loading.value
-            ? h("div", { class: "vodsub-loading vodsub-loading-main" }, [
-                h(Loading, { class: "vodsub-spinner" }),
-              ])
-            : items.value.length === 0
+          viewMode.value === "history"
+            ? historyItems.value.length === 0
               ? h(
                   EmptyState,
                   {
-                    title:
-                      sharedSources.value.length === 0
-                        ? "尚未配置有效订阅源"
-                        : submittedKeyword.value
-                          ? "未搜索到相关影片"
-                          : "暂无影片内容",
-                    description:
-                      sharedSources.value.length === 0
-                        ? "点击右上角「订阅设置」，可添加多个远程订阅链接或自定义影视源。"
-                        : "可以尝试更换关键词、切换其他订阅源，或在订阅设置中进行源测速。",
+                    title: "暂无观看记录",
+                    description: "播放任意在线影片后，会自动保存集数与秒级播放进度，随时断点续播。",
                   },
                   {
                     default: () =>
-                      h(
-                        "div",
-                        { class: "vodsub-empty-actions" },
-                        [
-                          h(
-                            Button,
-                            {
-                              variant: "primary",
-                              onClick: () =>
-                                openSettingsDialog(
-                                  sharedAllSources.value.length > 0 && sharedSources.value.length === 0
-                                    ? "probe"
-                                    : "subs"
-                                ),
+                      h("div", { class: "vodsub-empty-actions" }, [
+                        h(
+                          Button,
+                          {
+                            variant: "primary",
+                            onClick: () => {
+                              viewMode.value = "browse"
                             },
-                            () =>
-                              sharedSources.value.length === 0
-                                ? "添加订阅源"
-                                : "管理与测速订阅源"
-                          ),
-                          submittedKeyword.value
-                            ? h(
-                                Button,
-                                {
-                                  variant: "default",
-                                  onClick: clearSearch,
-                                },
-                                () => "返回最新列表"
-                              )
-                            : null,
-                        ].filter(Boolean)
-                      ),
+                          },
+                          () => "浏览最新影片"
+                        ),
+                      ]),
                   }
                 )
               : h("div", { class: "vodsub-grid-wrap" }, [
                   h(
                     "div",
                     { class: "vodsub-poster-grid" },
-                    items.value.map((it) => h(VodPosterCard, { key: it.id, item: it }))
+                    historyItems.value.map((it) =>
+                      h(VodPosterCard, {
+                        key: it.id,
+                        item: it,
+                        removable: true,
+                        onRemove: handleRemoveHistoryItem,
+                      })
+                    )
                   ),
-
-                  // 滚动自动无限加载底部哨兵与状态栏
-                  h("div", { class: "vodsub-scroll-footer" }, [
-                    loadingMore.value
-                      ? h("div", { class: "vodsub-loading-more" }, [
-                          h(Loading, { width: 18, height: 18, class: "vodsub-spinner-sm" }),
-                        ])
-                      : loadMoreError.value
-                        ? h("div", { class: "vodsub-more-error" }, [
-                            h("span", `加载更多失败：${loadMoreError.value}`),
+                ])
+            : loading.value
+              ? h("div", { class: "vodsub-loading vodsub-loading-main" }, [
+                  h(Loading, { class: "vodsub-spinner" }),
+                ])
+              : items.value.length === 0
+                ? h(
+                    EmptyState,
+                    {
+                      title:
+                        sharedSources.value.length === 0
+                          ? "尚未配置有效订阅源"
+                          : submittedKeyword.value
+                            ? "未搜索到相关影片"
+                            : "暂无影片内容",
+                      description:
+                        sharedSources.value.length === 0
+                          ? "点击右上角「设置」，可添加多个远程订阅链接或自定义影视源。"
+                          : "可以尝试更换关键词、切换其他订阅源，或在设置中进行源测速。",
+                    },
+                    {
+                      default: () =>
+                        h(
+                          "div",
+                          { class: "vodsub-empty-actions" },
+                          [
                             h(
-                              "button",
+                              Button,
                               {
-                                type: "button",
-                                class: "vodsub-link-btn",
-                                onClick: () => fetchItems(false),
+                                variant: "primary",
+                                onClick: () =>
+                                  openSettingsDialog(
+                                    sharedAllSources.value.length > 0 && sharedSources.value.length === 0
+                                      ? "probe"
+                                      : "subs"
+                                  ),
                               },
-                              "点击重试"
+                              () =>
+                                sharedSources.value.length === 0
+                                  ? "添加订阅源"
+                                  : "管理与测速订阅源"
                             ),
+                            submittedKeyword.value
+                              ? h(
+                                  Button,
+                                  {
+                                    variant: "default",
+                                    onClick: clearSearch,
+                                  },
+                                  () => "返回最新列表"
+                                )
+                              : null,
+                          ].filter(Boolean)
+                        ),
+                    }
+                  )
+                : h("div", { class: "vodsub-grid-wrap" }, [
+                    h(
+                      "div",
+                      { class: "vodsub-poster-grid" },
+                      items.value.map((it) => h(VodPosterCard, { key: it.id, item: it }))
+                    ),
+
+                    // 滚动自动无限加载底部哨兵与状态栏
+                    h("div", { class: "vodsub-scroll-footer" }, [
+                      loadingMore.value
+                        ? h("div", { class: "vodsub-loading-more" }, [
+                            h(Loading, { width: 18, height: 18, class: "vodsub-spinner-sm" }),
                           ])
-                        : hasMore.value
-                          ? h("div", {
-                              ref: sentinelRef,
-                              class: "vodsub-scroll-sentinel",
-                              "aria-hidden": "true",
-                            })
-                          : items.value.length >= 12
-                            ? h(
-                                "span",
-                                { class: "vodsub-end-tip" },
-                                `已加载全部 ${items.value.length} 部影片`
-                              )
-                            : null,
+                        : loadMoreError.value
+                          ? h("div", { class: "vodsub-more-error" }, [
+                              h("span", `加载更多失败：${loadMoreError.value}`),
+                              h(
+                                "button",
+                                {
+                                  type: "button",
+                                  class: "vodsub-link-btn",
+                                  onClick: () => fetchItems(false),
+                                },
+                                "点击重试"
+                              ),
+                            ])
+                          : hasMore.value
+                            ? h("div", {
+                                ref: sentinelRef,
+                                class: "vodsub-scroll-sentinel",
+                                "aria-hidden": "true",
+                              })
+                            : items.value.length >= 12
+                              ? h(
+                                  "span",
+                                  { class: "vodsub-end-tip" },
+                                  `已加载全部 ${items.value.length} 部影片`
+                                )
+                              : null,
+                    ]),
                   ]),
-                ]),
         ])
       }
     },

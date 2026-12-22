@@ -243,19 +243,54 @@ function readWatchProgressMap() {
 
 function saveWatchProgressRecord(payload) {
   const p = payload || {}
-  const title = String(p.title || "").trim()
-  const titleKey = String(p.titleKey || "").trim() || normalizeTitleForMatch(title)
+  const rawTitle = String(p.title || "").trim()
+  const titleKey = String(p.titleKey || "").trim() || normalizeTitleForMatch(rawTitle)
   if (!titleKey) return readWatchProgressMap()
 
   const current = readWatchProgressMap()
+  const prev = current[titleKey] && typeof current[titleKey] === "object" ? current[titleKey] : {}
+  const nextEpIndex =
+    p.episodeIndex !== undefined
+      ? clampInt(p.episodeIndex, 0, 0, 10000)
+      : clampInt(prev.episodeIndex, 0, 0, 10000)
+  const incomingEpTitle = String(p.episodeTitle || "").trim()
+  const sameEpisode =
+    prev.episodeIndex === nextEpIndex &&
+    (!incomingEpTitle || !prev.episodeTitle || incomingEpTitle === prev.episodeTitle)
+
+  const positionSec =
+    p.positionSec !== undefined && Number.isFinite(Number(p.positionSec))
+      ? Math.max(0, Math.floor(Number(p.positionSec)))
+      : sameEpisode
+        ? Math.max(0, Math.floor(Number(prev.positionSec || 0)))
+        : 0
+  const durationSec =
+    p.durationSec !== undefined && Number.isFinite(Number(p.durationSec)) && Number(p.durationSec) > 0
+      ? Math.max(0, Math.floor(Number(p.durationSec)))
+      : sameEpisode
+        ? Math.max(0, Math.floor(Number(prev.durationSec || 0)))
+        : 0
+
   current[titleKey] = {
-    title,
-    sourceKey: String(p.sourceKey || "").trim(),
-    sourceName: String(p.sourceName || "").trim(),
-    vodId: String(p.vodId || "").trim(),
-    lineName: String(p.lineName || "").trim(),
-    episodeIndex: clampInt(p.episodeIndex, 0, 0, 10000),
-    episodeTitle: String(p.episodeTitle || "").trim(),
+    titleKey,
+    title: rawTitle || String(prev.title || "").trim(),
+    poster: String(p.poster || prev.poster || "").trim(),
+    year: String(p.year || prev.year || "").trim(),
+    area: String(p.area || prev.area || "").trim(),
+    typeName: String(p.typeName || prev.typeName || "").trim(),
+    remarks: String(p.remarks || prev.remarks || "").trim(),
+    episodeCount:
+      p.episodeCount !== undefined && Number(p.episodeCount) > 0
+        ? clampInt(p.episodeCount, 0, 0, 10000)
+        : clampInt(prev.episodeCount, 0, 0, 10000),
+    sourceKey: String(p.sourceKey || prev.sourceKey || "").trim(),
+    sourceName: String(p.sourceName || prev.sourceName || "").trim(),
+    vodId: String(p.vodId || prev.vodId || "").trim(),
+    lineName: String(p.lineName || prev.lineName || "").trim(),
+    episodeIndex: nextEpIndex,
+    episodeTitle: incomingEpTitle || String((sameEpisode ? prev.episodeTitle : "") || "").trim(),
+    positionSec,
+    durationSec,
     updatedAt: Date.now(),
   }
   const keys = Object.keys(current)
@@ -271,6 +306,23 @@ function saveWatchProgressRecord(payload) {
   }
   host.kv.set(WATCH_PROGRESS_KEY, current, { scope: "user" })
   return current
+}
+
+function removeWatchProgressRecord(payload) {
+  const p = payload || {}
+  const titleKey =
+    String(p.titleKey || "").trim() || normalizeTitleForMatch(String(p.title || "").trim())
+  const current = readWatchProgressMap()
+  if (titleKey && current[titleKey]) {
+    delete current[titleKey]
+    host.kv.set(WATCH_PROGRESS_KEY, current, { scope: "user" })
+  }
+  return current
+}
+
+function clearWatchProgressRecords() {
+  host.kv.delete(WATCH_PROGRESS_KEY, { scope: "user" })
+  return {}
 }
 
 function makeSourceKey(api, fallbackKey, index) {
@@ -1531,6 +1583,7 @@ module.exports = {
         sources,
         allSources,
         probeMap,
+        watchProgress: state.watchProgress,
         notice: noticeParts.join("；"),
       }
     },
@@ -1620,6 +1673,7 @@ module.exports = {
             sources,
             allSources,
             probeMap: { ...probeMap, ...failedPatch },
+            watchProgress: state.watchProgress,
             notice: [remoteError, fallbackNote].filter(Boolean).join("；"),
           }
         } catch (err) {
@@ -1678,6 +1732,16 @@ module.exports = {
 
     async saveWatchProgress(payload) {
       const watchProgress = saveWatchProgressRecord(payload || {})
+      return { ok: true, watchProgress }
+    },
+
+    async removeWatchProgress(payload) {
+      const watchProgress = removeWatchProgressRecord(payload || {})
+      return { ok: true, watchProgress }
+    },
+
+    async clearWatchProgress() {
+      const watchProgress = clearWatchProgressRecords()
       return { ok: true, watchProgress }
     },
   },
