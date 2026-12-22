@@ -1,4 +1,4 @@
-// 第三方影视订阅插件后端（QuickJS-WASM 沙箱，零外部依赖）
+// 在线影视插件后端（QuickJS-WASM 沙箱，零外部依赖）
 
 const USER_CONFIG_KEY = "vod_sub:user_config_v1"
 const LEGACY_SUB_CACHE_KEY = "vod_sub:remote_sources_v1"
@@ -1383,7 +1383,7 @@ module.exports = {
           notice:
             allSources.length > 0
               ? "当前所有订阅源均已被禁用，请在右上角「订阅设置」中启用。"
-              : remoteError || "尚未配置第三方订阅源，请点击右上角「订阅设置」添加订阅地址。",
+              : remoteError || "尚未配置影视订阅源，请点击右上角「订阅设置」添加订阅地址。",
         }
       }
 

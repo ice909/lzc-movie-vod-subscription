@@ -177,6 +177,7 @@
 /* ===== 主页面布局与顶部来源下拉栏 ===== */
 .vodsub-page {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 14px;
   color: var(--text-primary);
@@ -307,7 +308,13 @@
   height: 2px;
 }
 
-.vodsub-loading-more,
+.vodsub-loading-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 0;
+}
+
 .vodsub-more-error {
   display: inline-flex;
   align-items: center;
@@ -326,14 +333,24 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 28px 0;
-  color: var(--text-secondary);
-  font-size: 13px;
+  padding: 32px 0;
 }
 
 .vodsub-loading-main {
-  min-height: 220px;
+  flex: 1 1 auto;
+  min-height: 240px;
+}
+
+.vodsub-spinner {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+}
+
+.vodsub-spinner-sm {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
 }
 
 /* ===== 通用状态点与小按钮 ===== */

@@ -1,11 +1,11 @@
 {
   "apiVersion": "2.0",
   "id": "vod-subscription",
-  "name": "第三方影视订阅",
-  "version": "1.2.1",
+  "name": "在线影视",
+  "version": "1.2.2",
   "minAppVersion": "1.0.8",
   "author": "lzc-movie",
-  "description": "支持添加多个第三方影视订阅源（兼容 MoonTV / LibreTV / LunaTV / 苹果CMS API），支持影片源与播放流可用性探测、PageHeader 快捷搜索与滚动无限加载。",
+  "description": "聚合多源在线影视点播（兼容 MoonTV / LibreTV / LunaTV / 苹果CMS API），支持添加多个订阅源、源与播放流可用性测速、PageHeader 快捷搜索与滚动无限加载。",
   "runtime": {
     "backend": "backend.js",
     "frontend": {

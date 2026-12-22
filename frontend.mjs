@@ -695,7 +695,7 @@ export function register(ctx) {
           // 线路与选集
           h("div", { class: "vodsub-section" }, [
             loadingDetail.value && (!vod.lines || vod.lines.length === 0)
-              ? h("div", { class: "vodsub-loading" }, [h(Loading), h("span", "正在加载选集...")])
+              ? h("div", { class: "vodsub-loading" }, [h(Loading, { class: "vodsub-spinner" })])
               : lineTabs.value.length === 0
                 ? h(EmptyState, {
                     title: "该来源暂无可直连播放的剧集",
@@ -1141,7 +1141,7 @@ export function register(ctx) {
 
       return () => {
         if (loading.value) {
-          return h("div", { class: "vodsub-loading" }, [h(Loading), h("span", "正在加载配置...")])
+          return h("div", { class: "vodsub-loading" }, [h(Loading, { class: "vodsub-spinner" })])
         }
 
         return h("div", { class: "vodsub-settings-dialog" }, [
@@ -1552,7 +1552,7 @@ export function register(ctx) {
 
   function openSettingsDialog(initialTab = "subs", onChanged = null) {
     ctx.ui.openDialog({
-      title: "第三方影视订阅设置",
+      title: "在线影视设置",
       component: VodSettingsDialog,
       props: {
         initialTab: typeof initialTab === "string" ? initialTab : "subs",
@@ -1962,7 +1962,7 @@ export function register(ctx) {
                 class: "vodsub-header-search-input",
                 type: "search",
                 value: keyword.value,
-                placeholder: "搜索订阅影片...",
+                placeholder: "搜索在线影视...",
                 autocomplete: "off",
                 onFocus: () => {
                   searchFocused.value = true
@@ -2066,7 +2066,7 @@ export function register(ctx) {
             ? h("div", { class: "vodsub-mobile-search-bar" }, [
                 h(Input, {
                   modelValue: keyword.value,
-                  placeholder: "搜索第三方订阅影片...",
+                  placeholder: "搜索在线影视...",
                   clearable: true,
                   "onUpdate:modelValue": (v) => {
                     keyword.value = v
@@ -2129,8 +2129,7 @@ export function register(ctx) {
 
           loading.value
             ? h("div", { class: "vodsub-loading vodsub-loading-main" }, [
-                h(Loading),
-                h("span", "正在加载影片..."),
+                h(Loading, { class: "vodsub-spinner" }),
               ])
             : items.value.length === 0
               ? h(
@@ -2194,8 +2193,7 @@ export function register(ctx) {
                   h("div", { class: "vodsub-scroll-footer" }, [
                     loadingMore.value
                       ? h("div", { class: "vodsub-loading-more" }, [
-                          h(Loading),
-                          h("span", "正在加载更多影片..."),
+                          h(Loading, { width: 18, height: 18, class: "vodsub-spinner-sm" }),
                         ])
                       : loadMoreError.value
                         ? h("div", { class: "vodsub-more-error" }, [
@@ -2248,7 +2246,7 @@ export function register(ctx) {
     searchSections: [
       {
         id: "vod-sub-search",
-        label: "第三方订阅",
+        label: "在线影视",
         layout: "poster-grid",
         previewLayout: "poster-grid",
         previewTransform: (items) => groupByTitle(items),
@@ -2271,7 +2269,7 @@ export function register(ctx) {
         ],
         itemKey: (it) => it.id,
         itemComponent: VodPosterCard,
-        emptyText: "未在第三方订阅源中搜到相关影片",
+        emptyText: "未在在线影视源中搜到相关影片",
         emptyAction: {
           label: "配置订阅源",
           tone: "primary",
@@ -2304,7 +2302,7 @@ export function register(ctx) {
     homeSections: [
       {
         id: "vod-sub-latest",
-        label: "第三方订阅 · 最新更新",
+        label: "在线影视",
         layout: "poster-row",
         defaultOrder: 80,
         itemKey: (it) => it.id,
@@ -2315,7 +2313,7 @@ export function register(ctx) {
           return Array.isArray(res && res.items) ? res.items : []
         },
         morePage: {
-          title: "第三方订阅 · 最新更新",
+          title: "在线影视",
           layout: "poster-grid",
           pageSize: 24,
           filters: [
@@ -2334,7 +2332,7 @@ export function register(ctx) {
           ],
           itemKey: (it) => it.id,
           itemComponent: VodPosterCard,
-          emptyText: "尚未配置第三方订阅源",
+          emptyText: "尚未配置影视订阅源",
           emptyAction: {
             label: "配置订阅源",
             tone: "primary",
@@ -2362,8 +2360,8 @@ export function register(ctx) {
     ],
 
     page: {
-      label: "第三方订阅",
-      title: "第三方影视订阅",
+      label: "在线影视",
+      title: "在线影视",
       icon: "movie",
       component: VodSubscriptionPage,
     },
