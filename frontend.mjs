@@ -694,7 +694,7 @@ export function register(ctx) {
 
       function detachDropdownListeners() {
         if (typeof window === "undefined") return
-        document.removeEventListener("mousedown", handleOutsidePointerDown, true)
+        document.removeEventListener("pointerdown", handleOutsidePointerDown, true)
         window.removeEventListener("keydown", handleDropdownKeydown, true)
         window.removeEventListener("resize", updateSourceMenuPosition)
         if (dialogScrollEl) {
@@ -719,7 +719,7 @@ export function register(ctx) {
         sourceDropdownOpen.value = true
         updateSourceMenuPosition()
         if (typeof window !== "undefined") {
-          document.addEventListener("mousedown", handleOutsidePointerDown, true)
+          document.addEventListener("pointerdown", handleOutsidePointerDown, true)
           window.addEventListener("keydown", handleDropdownKeydown, true)
           window.addEventListener("resize", updateSourceMenuPosition)
           dialogScrollEl = findScrollParent(sourceTriggerRef.value)
