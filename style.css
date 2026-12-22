@@ -498,7 +498,7 @@
 }
 
 /* ===== 全局细滚动条美化 ===== */
-.vodsub-source-list,
+.vodsub-source-menu,
 .vodsub-episodes,
 .vodsub-sub-list,
 .vodsub-sources-table,
@@ -507,7 +507,7 @@
   scrollbar-color: color-mix(in srgb, var(--text-tertiary) 32%, transparent) transparent;
 }
 
-.vodsub-source-list::-webkit-scrollbar,
+.vodsub-source-menu::-webkit-scrollbar,
 .vodsub-episodes::-webkit-scrollbar,
 .vodsub-sub-list::-webkit-scrollbar,
 .vodsub-sources-table::-webkit-scrollbar,
@@ -516,7 +516,7 @@
   height: 5px;
 }
 
-.vodsub-source-list::-webkit-scrollbar-thumb,
+.vodsub-source-menu::-webkit-scrollbar-thumb,
 .vodsub-episodes::-webkit-scrollbar-thumb,
 .vodsub-sub-list::-webkit-scrollbar-thumb,
 .vodsub-sources-table::-webkit-scrollbar-thumb,
@@ -525,7 +525,7 @@
   background: color-mix(in srgb, var(--text-tertiary) 30%, transparent);
 }
 
-.vodsub-source-list::-webkit-scrollbar-button,
+.vodsub-source-menu::-webkit-scrollbar-button,
 .vodsub-episodes::-webkit-scrollbar-button,
 .vodsub-sub-list::-webkit-scrollbar-button,
 .vodsub-sources-table::-webkit-scrollbar-button {
@@ -659,74 +659,211 @@
   white-space: nowrap;
 }
 
-.vodsub-probe-summary {
-  font-size: 12px;
-  color: var(--text-tertiary);
-}
-
-.vodsub-section-tools {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.vodsub-source-list {
+/* 单行影片来源下拉工具栏 */
+.vodsub-source-bar {
   display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-  max-height: 112px;
-  overflow-y: auto;
-  padding-right: 2px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
-.vodsub-variant-chip {
-  display: inline-flex;
+.vodsub-source-trigger {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px 0 11px;
   align-items: center;
-  gap: 6px;
-  min-height: 29px;
-  padding: 3px 10px;
-  border-radius: 7px;
+  justify-content: space-between;
+  gap: 10px;
+  border-radius: 8px;
   border: 1px solid var(--divider);
   background: var(--page-secondary);
   color: var(--text-primary);
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
   cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease, opacity 140ms ease;
+  transition: border-color 140ms ease, background 140ms ease;
 }
 
-.vodsub-variant-chip:hover {
-  border-color: color-mix(in srgb, var(--primary) 55%, var(--divider));
-}
-
-.vodsub-variant-chip.is-fail:not(.is-active) {
-  opacity: 0.55;
-}
-
-.vodsub-variant-chip.is-active {
+.vodsub-source-trigger:hover,
+.vodsub-source-trigger.is-open {
   border-color: var(--primary);
-  background: color-mix(in srgb, var(--primary) 12%, var(--card));
-  font-weight: 500;
+  background: var(--card);
 }
 
-.vodsub-variant-name {
-  white-space: nowrap;
+.vodsub-source-trigger-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
 }
 
-.vodsub-variant-remark {
-  color: var(--text-tertiary);
-  font-size: 11px;
-  max-width: 84px;
+.vodsub-source-trigger-name {
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.vodsub-source-ep-badge {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.vodsub-source-trigger-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.vodsub-source-summary {
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.vodsub-chevron-icon {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+  transition: transform 150ms ease;
+}
+
+.vodsub-chevron-icon.is-open {
+  transform: rotate(180deg);
+  color: var(--primary);
+}
+
+.vodsub-source-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--divider);
+  background: var(--card);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+
+.vodsub-source-tool-btn:hover:not(:disabled) {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.vodsub-source-tool-btn.is-accent {
+  border-color: color-mix(in srgb, var(--primary) 40%, var(--divider));
+  background: color-mix(in srgb, var(--primary) 8%, var(--card));
+  color: var(--primary);
+}
+
+.vodsub-source-tool-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* 挂载在 body 上的来源浮层列表（z-index 高于弹窗遮罩） */
+.vodsub-source-menu {
+  position: fixed;
+  z-index: 12000;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+  overflow-y: auto;
+  border-radius: 10px;
+  border: 1px solid var(--pc-dropdown-menu-border, var(--divider));
+  background: var(--pc-dropdown-menu-bg, var(--card));
+  color: var(--text-primary);
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.2);
+}
+
+.vodsub-source-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease, opacity 120ms ease;
+}
+
+.vodsub-source-option:hover {
+  background: var(--pc-dropdown-menu-item-hover-bg, var(--hover-bg, var(--page-secondary)));
+}
+
+.vodsub-source-option.is-active {
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  font-weight: 600;
+}
+
+.vodsub-source-option.is-fail:not(.is-active) {
+  opacity: 0.55;
+}
+
+.vodsub-source-opt-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.vodsub-source-opt-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vodsub-source-opt-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.vodsub-check-icon {
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+.vodsub-check-placeholder {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
 .vodsub-variant-latency {
-  padding: 1px 5px;
+  padding: 1px 6px;
   border-radius: 4px;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   background: color-mix(in srgb, var(--text-tertiary) 14%, transparent);
   color: var(--text-secondary);
 }
@@ -815,6 +952,14 @@
   gap: 7px;
 }
 
+.vodsub-episodes.is-cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.vodsub-episodes.is-cols-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .vodsub-ep-btn {
   position: relative;
   min-height: 32px;
@@ -831,6 +976,11 @@
   text-overflow: ellipsis;
   cursor: pointer;
   transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.vodsub-episodes.is-cols-2 .vodsub-ep-btn {
+  padding: 6px 10px;
+  text-align: left;
 }
 
 .vodsub-ep-label {

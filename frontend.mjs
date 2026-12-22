@@ -77,6 +77,72 @@ function isNearEpisodeCompletion(positionSec, durationSec) {
   return (dur >= 90 && pos >= dur - 35 && pos / dur >= 0.92) || pos / dur >= 0.96
 }
 
+function formatEpisodeDisplayTitle(rawTitle) {
+  const raw = String(rawTitle || "").trim()
+  if (!raw) return ""
+  // 综艺长日期前缀智能精简：20261109名场面特辑（上） -> 11-09 名场面特辑（上）
+  const datePrefix = raw.match(/^20\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])[\s_\-·]*(.+)$/)
+  if (datePrefix && datePrefix[3]) {
+    const suffix = datePrefix[3].trim()
+    if (suffix && suffix !== "期") {
+      return `${datePrefix[1]}-${datePrefix[2]} ${suffix}`
+    }
+  }
+  return raw
+}
+
+function shortenEpisodeForButton(rawTitle, maxChars = 12) {
+  const formatted = formatEpisodeDisplayTitle(rawTitle)
+  if (formatted.length <= maxChars) return formatted
+  return `${formatted.slice(0, maxChars - 1)}…`
+}
+
+function renderChevronIcon(isOpen = false) {
+  return h(
+    "svg",
+    {
+      class: ["vodsub-chevron-icon", isOpen ? "is-open" : ""],
+      width: "15",
+      height: "15",
+      viewBox: "0 0 16 16",
+      fill: "none",
+      "aria-hidden": "true",
+    },
+    [
+      h("path", {
+        d: "M4 6L8 10L12 6",
+        stroke: "currentColor",
+        "stroke-width": "1.5",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+      }),
+    ]
+  )
+}
+
+function renderCheckIcon() {
+  return h(
+    "svg",
+    {
+      class: "vodsub-check-icon",
+      width: "14",
+      height: "14",
+      viewBox: "0 0 16 16",
+      fill: "none",
+      "aria-hidden": "true",
+    },
+    [
+      h("path", {
+        d: "M3.5 8.2L6.6 11.2L12.6 5.2",
+        stroke: "currentColor",
+        "stroke-width": "1.7",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+      }),
+    ]
+  )
+}
+
 function formatSubDisplayName(sub) {
   const rawName = String((sub && sub.name) || "").trim()
   const rawUrl = String((sub && sub.url) || "").trim()
@@ -498,6 +564,14 @@ export function register(ctx) {
       const userPickedChunk = ref(false)
       const detailCache = ref({})
       const probeState = reactive({})
+
+      // 来源下拉框状态（展开期间冻结列表顺序，避免后台测速完成时条目跳动误触）
+      const sourceDropdownOpen = ref(false)
+      const sourceTriggerRef = ref(null)
+      const sourceMenuRef = ref(null)
+      const sourceMenuStyle = ref({})
+      const frozenVariantIds = ref([])
+      let dialogScrollEl = null
       let unmounted = false
       let probeRunSeq = 0
 
@@ -523,6 +597,12 @@ export function register(ctx) {
           .sort((a, b) => (probeState[a.id].latencyMs || 99999) - (probeState[b.id].latencyMs || 99999))
       )
 
+      const probedDoneCount = computed(
+        () =>
+          variants.value.filter((v) => probeState[v.id] && probeState[v.id].state !== "probing")
+            .length
+      )
+
       const fastestVariant = computed(() => availableVariants.value[0] || null)
 
       // 来源按测速结果自动优胜劣汰排序：可用低延迟优先 → 待测/探测中 → 失效源置后
@@ -543,6 +623,111 @@ export function register(ctx) {
           return (orderMap.get(a.id) || 0) - (orderMap.get(b.id) || 0)
         })
       })
+
+      const dropdownVariants = computed(() => {
+        if (!sourceDropdownOpen.value || frozenVariantIds.value.length === 0) {
+          return sortedVariants.value
+        }
+        const byId = new Map(variants.value.map((v) => [v.id, v]))
+        const ordered = []
+        const seen = new Set()
+        for (const id of frozenVariantIds.value) {
+          const item = byId.get(id)
+          if (item) {
+            ordered.push(item)
+            seen.add(id)
+          }
+        }
+        for (const item of sortedVariants.value) {
+          if (!seen.has(item.id)) ordered.push(item)
+        }
+        return ordered
+      })
+
+      function getVariantEpisodeLabel(v) {
+        if (!v) return ""
+        const resolved = detailCache.value[v.id] || v
+        const count = Number(resolved.episodeCount || 0)
+        if (count > 1) return `${count}集`
+        return ""
+      }
+
+      function updateSourceMenuPosition() {
+        const el = sourceTriggerRef.value
+        if (!el || typeof window === "undefined") return
+        const rect = el.getBoundingClientRect()
+        const spaceBelow = window.innerHeight - rect.bottom - 14
+        const spaceAbove = rect.top - 14
+        const placeBelow = spaceBelow >= 170 || spaceBelow >= spaceAbove
+        const maxH = Math.min(280, Math.max(130, placeBelow ? spaceBelow : spaceAbove))
+        sourceMenuStyle.value = placeBelow
+          ? {
+              top: `${Math.round(rect.bottom + 6)}px`,
+              left: `${Math.round(rect.left)}px`,
+              width: `${Math.round(rect.width)}px`,
+              maxHeight: `${Math.round(maxH)}px`,
+            }
+          : {
+              bottom: `${Math.round(window.innerHeight - rect.top + 6)}px`,
+              left: `${Math.round(rect.left)}px`,
+              width: `${Math.round(rect.width)}px`,
+              maxHeight: `${Math.round(maxH)}px`,
+            }
+      }
+
+      function handleOutsidePointerDown(e) {
+        if (!sourceDropdownOpen.value) return
+        const target = e.target
+        if (sourceTriggerRef.value && sourceTriggerRef.value.contains(target)) return
+        if (sourceMenuRef.value && sourceMenuRef.value.contains(target)) return
+        closeSourceDropdown()
+      }
+
+      function handleDropdownKeydown(e) {
+        if (!sourceDropdownOpen.value) return
+        if (e.key === "Escape") {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          closeSourceDropdown()
+        }
+      }
+
+      function detachDropdownListeners() {
+        if (typeof window === "undefined") return
+        document.removeEventListener("mousedown", handleOutsidePointerDown, true)
+        window.removeEventListener("keydown", handleDropdownKeydown, true)
+        window.removeEventListener("resize", updateSourceMenuPosition)
+        if (dialogScrollEl) {
+          dialogScrollEl.removeEventListener("scroll", updateSourceMenuPosition)
+          dialogScrollEl = null
+        }
+      }
+
+      function closeSourceDropdown() {
+        if (!sourceDropdownOpen.value) return
+        sourceDropdownOpen.value = false
+        frozenVariantIds.value = []
+        detachDropdownListeners()
+      }
+
+      function toggleSourceDropdown() {
+        if (sourceDropdownOpen.value) {
+          closeSourceDropdown()
+          return
+        }
+        frozenVariantIds.value = sortedVariants.value.map((v) => v.id)
+        sourceDropdownOpen.value = true
+        updateSourceMenuPosition()
+        if (typeof window !== "undefined") {
+          document.addEventListener("mousedown", handleOutsidePointerDown, true)
+          window.addEventListener("keydown", handleDropdownKeydown, true)
+          window.addEventListener("resize", updateSourceMenuPosition)
+          dialogScrollEl = findScrollParent(sourceTriggerRef.value)
+          if (dialogScrollEl) {
+            dialogScrollEl.addEventListener("scroll", updateSourceMenuPosition, { passive: true })
+          }
+        }
+      }
 
       // 自动剔除已探测确认失效的附属网页线路（保留至少一条可用线路）
       const visibleLines = computed(() => {
@@ -599,12 +784,31 @@ export function register(ctx) {
         return null
       })
 
+      // 根据剧集标题长度自适应列数与每页分段数（综艺长标题自动切换为 2 列宽按钮，彻底告别前缀截断撞车）
+      const episodeLayout = computed(() => {
+        const episodes = currentLine.value ? currentLine.value.episodes : []
+        let maxLen = 0
+        const sampleCount = Math.min(episodes.length, 40)
+        for (let i = 0; i < sampleCount; i++) {
+          const display = formatEpisodeDisplayTitle(episodes[i] && episodes[i].title)
+          if (display.length > maxLen) maxLen = display.length
+        }
+        if (maxLen > 10) {
+          return { cols: 2, chunkSize: 16 }
+        }
+        if (maxLen > 6) {
+          return { cols: 3, chunkSize: 24 }
+        }
+        return { cols: 5, chunkSize: EPISODE_CHUNK_SIZE }
+      })
+
       const episodeChunks = computed(() => {
         const episodes = currentLine.value ? currentLine.value.episodes : []
-        if (episodes.length <= EPISODE_CHUNK_SIZE) return []
+        const size = episodeLayout.value.chunkSize
+        if (episodes.length <= size) return []
         const chunks = []
-        for (let start = 0; start < episodes.length; start += EPISODE_CHUNK_SIZE) {
-          const end = Math.min(start + EPISODE_CHUNK_SIZE, episodes.length)
+        for (let start = 0; start < episodes.length; start += size) {
+          const end = Math.min(start + size, episodes.length)
           chunks.push({
             idx: chunks.length,
             start,
@@ -630,8 +834,9 @@ export function register(ctx) {
       function syncChunkToResume() {
         if (userPickedChunk.value) return
         const res = resumeEpisode.value
+        const size = episodeLayout.value.chunkSize
         if (res && episodeChunks.value.length > 0) {
-          activeChunkIdx.value = Math.floor(res.index / EPISODE_CHUNK_SIZE)
+          activeChunkIdx.value = Math.floor(res.index / size)
         } else {
           activeChunkIdx.value = 0
         }
@@ -843,6 +1048,7 @@ export function register(ctx) {
       onBeforeUnmount(() => {
         unmounted = true
         probeRunSeq++
+        closeSourceDropdown()
       })
 
       return () => {
@@ -871,27 +1077,33 @@ export function register(ctx) {
                 {
                   variant: "primary",
                   size: "small",
+                  title: `${nextEp.title}`,
                   onClick: () => {
                     userManuallyPicked.value = true
                     playEpisodes(vod, currentLine.value, resume.index + 1)
                   },
                 },
-                () => `继续播放 · 下一集 (${nextEp.title})`
+                () => `继续播放 · 下一集 (${shortenEpisodeForButton(nextEp.title, 10)})`
               ),
               h(
                 Button,
                 {
                   variant: "default",
                   size: "small",
+                  title: resume.ep.title,
                   onClick: () => {
                     userManuallyPicked.value = true
                     playEpisodes(vod, currentLine.value, resume.index, { restart: true })
                   },
                 },
-                () => `重播 ${resume.ep.title}`
+                () => `重播 ${shortenEpisodeForButton(resume.ep.title, 8)}`
               ),
             ])
           }
+
+          const shortCurTitle = resume ? shortenEpisodeForButton(resume.ep.title, 11) : ""
+          const shortFirstTitle =
+            episodes.length > 0 ? shortenEpisodeForButton(episodes[0].title, 12) : ""
 
           return h("div", { class: "vodsub-primary-actions" }, [
             h(
@@ -899,6 +1111,7 @@ export function register(ctx) {
               {
                 variant: "primary",
                 size: "small",
+                title: resume ? resume.ep.title : episodes[0] ? episodes[0].title : "",
                 onClick: () => {
                   userManuallyPicked.value = true
                   playEpisodes(vod, currentLine.value, resume ? resume.index : 0)
@@ -906,12 +1119,12 @@ export function register(ctx) {
               },
               () => {
                 if (!resume) {
-                  return episodes.length > 1 ? `立即播放 · ${episodes[0].title}` : "立即播放"
+                  return episodes.length > 1 ? `立即播放 · ${shortFirstTitle}` : "立即播放"
                 }
                 if (episodes.length > 1) {
                   return resumeClock
-                    ? `继续播放 · ${resume.ep.title} ${resumeClock}`
-                    : `继续播放 · ${resume.ep.title}`
+                    ? `继续播放 · ${shortCurTitle} ${resumeClock}`
+                    : `继续播放 · ${shortCurTitle}`
                 }
                 return resumeClock ? `继续播放 · ${resumeClock}` : "继续播放"
               }
@@ -922,6 +1135,7 @@ export function register(ctx) {
                   {
                     variant: "default",
                     size: "small",
+                    title: episodes[resume.index + 1].title,
                     onClick: () => {
                       userManuallyPicked.value = true
                       playEpisodes(vod, currentLine.value, resume.index + 1)
@@ -930,7 +1144,7 @@ export function register(ctx) {
                   () =>
                     hasBreakpoint
                       ? "下一集"
-                      : `下一集 (${episodes[resume.index + 1].title})`
+                      : `下一集 (${shortenEpisodeForButton(episodes[resume.index + 1].title, 9)})`
                 )
               : null,
             resume && (hasBreakpoint || nearEnd)
@@ -996,95 +1210,161 @@ export function register(ctx) {
             ]),
           ]),
 
-          // 影片来源切换 & 实时测速排序面板
-          h("div", { class: "vodsub-section" }, [
-            h("div", { class: "vodsub-section-head" }, [
-              h("div", { class: "vodsub-section-title-wrap" }, [
-                h("span", { class: "vodsub-section-label" }, `影片来源（${variants.value.length}）`),
-                matchingSources.value
-                  ? h("span", { class: "vodsub-probe-summary" }, "正在匹配其他源...")
-                  : probingCount.value > 0
-                    ? h("span", { class: "vodsub-probe-summary" }, `测速中 (${probingCount.value})...`)
-                    : h(
-                        "span",
-                        { class: "vodsub-probe-summary" },
-                        `可用 ${availableVariants.value.length}/${variants.value.length}`
-                      ),
-              ]),
-              h("div", { class: "vodsub-section-tools" }, [
-                best && best.id !== vod.id
-                  ? h(
-                      "button",
-                      {
-                        type: "button",
-                        class: "vodsub-link-btn",
-                        onClick: () => {
-                          userManuallyPicked.value = true
-                          activeSourceId.value = best.id
-                        },
-                      },
-                      `切到最快 (${best.sourceName})`
-                    )
-                  : null,
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    class: "vodsub-link-btn",
-                    disabled: probingCount.value > 0,
-                    onClick: () => probeAllVariants(true),
-                  },
-                  probingCount.value > 0 ? "探测中" : "重新测速"
-                ),
-              ]),
-            ]),
-            h(
-              "div",
-              { class: "vodsub-source-list" },
-              sortedVariants.value.map((v) => {
-                const p = probeState[v.id]
-                const isActive = v.id === vod.id
-                const statusClass = p
-                  ? p.state === "ok"
-                    ? "is-ok"
-                    : p.state === "fail"
-                      ? "is-fail"
-                      : "is-probing"
-                  : "is-idle"
+          // 影片来源切换：单行下拉选择器 + 一键切最快 + 重新测速（彻底告别拥挤的小滚动框）
+          (() => {
+            const curP = currentProbe.value
+            const curStatus = curP
+              ? curP.state === "ok"
+                ? "is-ok"
+                : curP.state === "fail"
+                  ? "is-fail"
+                  : "is-probing"
+              : "is-idle"
+            const curEpLabel = getVariantEpisodeLabel(vod)
+            const summaryText = matchingSources.value
+              ? "匹配中..."
+              : probingCount.value > 0
+                ? `测速 ${probedDoneCount.value}/${variants.value.length}`
+                : variants.value.length > 1
+                  ? `可用 ${availableVariants.value.length}/${variants.value.length}`
+                  : ""
 
-                return h(
-                  "button",
-                  {
-                    key: v.id,
-                    type: "button",
-                    class: [
-                      "vodsub-variant-chip",
-                      isActive ? "is-active" : "",
-                      statusClass,
-                    ],
-                    onClick: () => {
-                      userManuallyPicked.value = true
-                      activeSourceId.value = v.id
-                    },
-                  },
-                  [
-                    h("span", { class: ["vodsub-status-dot", statusClass] }),
-                    h("span", { class: "vodsub-variant-name" }, v.sourceName),
-                    v.remarks && variants.value.length > 1
-                      ? h("span", { class: "vodsub-variant-remark" }, v.remarks)
+            return h("div", { class: "vodsub-source-bar" }, [
+              h(
+                "button",
+                {
+                  ref: sourceTriggerRef,
+                  type: "button",
+                  class: [
+                    "vodsub-source-trigger",
+                    sourceDropdownOpen.value ? "is-open" : "",
+                  ],
+                  "aria-haspopup": "listbox",
+                  "aria-expanded": String(sourceDropdownOpen.value),
+                  onClick: toggleSourceDropdown,
+                },
+                [
+                  h("span", { class: "vodsub-source-trigger-left" }, [
+                    h("span", { class: ["vodsub-status-dot", curStatus] }),
+                    h("span", { class: "vodsub-source-trigger-name" }, vod.sourceName || "当前源"),
+                    curEpLabel
+                      ? h("span", { class: "vodsub-source-ep-badge" }, curEpLabel)
                       : null,
-                    p
+                  ]),
+                  h("span", { class: "vodsub-source-trigger-right" }, [
+                    curP
                       ? h(
                           "span",
-                          { class: ["vodsub-variant-latency", statusClass] },
-                          p.state === "probing" ? "测速..." : p.message
+                          { class: ["vodsub-variant-latency", curStatus] },
+                          curP.state === "probing" ? "测速..." : curP.message
                         )
                       : null,
-                  ]
-                )
-              })
-            ),
-          ]),
+                    summaryText
+                      ? h("span", { class: "vodsub-source-summary" }, summaryText)
+                      : null,
+                    renderChevronIcon(sourceDropdownOpen.value),
+                  ]),
+                ]
+              ),
+              best && best.id !== vod.id
+                ? h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "vodsub-source-tool-btn is-accent",
+                      title: `切换到最快可用源：${best.sourceName} (${(probeState[best.id] && probeState[best.id].message) || ""})`,
+                      onClick: () => {
+                        closeSourceDropdown()
+                        userManuallyPicked.value = true
+                        activeSourceId.value = best.id
+                      },
+                    },
+                    [renderBoltIcon(), h("span", "最快")]
+                  )
+                : null,
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: "vodsub-source-tool-btn",
+                  disabled: probingCount.value > 0,
+                  title: "重新探测全部来源延迟与可用性",
+                  onClick: () => {
+                    closeSourceDropdown()
+                    void probeAllVariants(true)
+                  },
+                },
+                probingCount.value > 0 ? "测速中" : "重测"
+              ),
+              sourceDropdownOpen.value && typeof document !== "undefined"
+                ? h(Teleport, { to: "body" }, [
+                    h(
+                      "div",
+                      {
+                        ref: sourceMenuRef,
+                        class: "vodsub-source-menu",
+                        role: "listbox",
+                        style: sourceMenuStyle.value,
+                        onClick: (e) => e.stopPropagation(),
+                      },
+                      dropdownVariants.value.map((v) => {
+                        const p = probeState[v.id]
+                        const isActive = v.id === vod.id
+                        const statusClass = p
+                          ? p.state === "ok"
+                            ? "is-ok"
+                            : p.state === "fail"
+                              ? "is-fail"
+                              : "is-probing"
+                          : "is-idle"
+                        const epLabel = getVariantEpisodeLabel(v)
+
+                        return h(
+                          "button",
+                          {
+                            key: v.id,
+                            type: "button",
+                            role: "option",
+                            "aria-selected": String(isActive),
+                            class: [
+                              "vodsub-source-option",
+                              isActive ? "is-active" : "",
+                              statusClass,
+                            ],
+                            onClick: () => {
+                              userManuallyPicked.value = true
+                              activeSourceId.value = v.id
+                              closeSourceDropdown()
+                            },
+                          },
+                          [
+                            h("span", { class: "vodsub-source-opt-left" }, [
+                              h("span", { class: ["vodsub-status-dot", statusClass] }),
+                              h("span", { class: "vodsub-source-opt-name" }, v.sourceName),
+                            ]),
+                            h("span", { class: "vodsub-source-opt-right" }, [
+                              epLabel
+                                ? h("span", { class: "vodsub-source-ep-badge" }, epLabel)
+                                : null,
+                              p
+                                ? h(
+                                    "span",
+                                    { class: ["vodsub-variant-latency", statusClass] },
+                                    p.state === "probing" ? "测速..." : p.message
+                                  )
+                                : null,
+                              isActive
+                                ? renderCheckIcon()
+                                : h("span", { class: "vodsub-check-placeholder" }),
+                            ]),
+                          ]
+                        )
+                      })
+                    ),
+                  ])
+                : null,
+            ])
+          })(),
 
           // 线路与分段选集
           h("div", { class: "vodsub-section" }, [
@@ -1160,7 +1440,12 @@ export function register(ctx) {
 
                     h(
                       "div",
-                      { class: "vodsub-episodes" },
+                      {
+                        class: [
+                          "vodsub-episodes",
+                          `is-cols-${episodeLayout.value.cols}`,
+                        ],
+                      },
                       displayedEpisodes.value.map(({ ep, originalIndex }) => {
                         const isWatched = Boolean(resume && resume.index === originalIndex)
                         const pct =
@@ -1172,6 +1457,7 @@ export function register(ctx) {
                             ? `${ep.title}（上次看至 ${resumeClock}）`
                             : `${ep.title}（上次观看）`
                           : ep.title
+                        const displayTitle = formatEpisodeDisplayTitle(ep.title)
                         return h(
                           "button",
                           {
@@ -1185,7 +1471,7 @@ export function register(ctx) {
                             },
                           },
                           [
-                            h("span", { class: "vodsub-ep-label" }, ep.title),
+                            h("span", { class: "vodsub-ep-label" }, displayTitle),
                             pct > 0
                               ? h("span", {
                                   class: "vodsub-ep-progress",
