@@ -33,6 +33,17 @@ function inferSubscriptionName(url, index) {
     const u = new URL(url)
     const parts = u.pathname.split("/").filter(Boolean)
     const tail = parts.length > 0 ? parts[parts.length - 1] : ""
+    if (
+      (u.hostname === "raw.githubusercontent.com" || u.hostname === "gist.githubusercontent.com") &&
+      parts.length >= 2
+    ) {
+      const owner = parts[0]
+      const repoOrFile = tail || parts[1]
+      return `${owner} / ${repoOrFile}`
+    }
+    if (u.hostname.endsWith("jsdelivr.net") && tail) {
+      return tail
+    }
     if (tail && tail !== "vod" && tail !== "api.php" && tail.length <= 28) {
       return `${u.hostname} (${tail})`
     }

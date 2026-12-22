@@ -651,11 +651,33 @@
   color: var(--primary);
 }
 
-/* ===== 订阅设置与源测速弹窗 ===== */
+/* ===== 设置与源测速弹窗 ===== */
+.vodsub-dialog .pui-tag,
+.vodsub-settings-dialog .pui-tag {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .vodsub-settings-dialog {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.vodsub-settings-dialog .pui-input {
+  min-height: 36px;
+  padding: 0 11px;
+  border-radius: 8px;
+}
+
+.vodsub-settings-dialog .pui-input-el {
+  font-size: 13px;
+}
+
+.vodsub-settings-dialog .pui-btn {
+  border-radius: 8px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .vodsub-tab-body {
@@ -668,33 +690,25 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px;
+  padding: 11px;
   border-radius: 10px;
   border: 1px solid var(--divider);
   background: var(--page-secondary);
 }
 
-.vodsub-add-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.vodsub-add-hint {
-  font-size: 12px;
-  line-height: 17px;
-  color: var(--text-tertiary);
-}
-
-.vodsub-add-row {
+.vodsub-add-url-row {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.vodsub-add-name {
+.vodsub-add-url-input {
   flex: 1 1 auto;
   min-width: 0;
+}
+
+.vodsub-add-meta-row .pui-input {
+  min-height: 33px;
 }
 
 .vodsub-list-header {
@@ -702,6 +716,67 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding-top: 2px;
+}
+
+.vodsub-list-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vodsub-count-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--page-secondary);
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.vodsub-header-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vodsub-ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 27px;
+  padding: 0 9px;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+
+.vodsub-ghost-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--primary) 50%, var(--divider));
+  color: var(--text-primary);
+  background: var(--hover-bg, var(--page-secondary));
+}
+
+.vodsub-ghost-btn.is-active {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--divider));
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 8%, var(--card));
+}
+
+.vodsub-ghost-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .vodsub-custom-box {
@@ -709,7 +784,7 @@
   flex-direction: column;
   gap: 8px;
   padding: 10px;
-  border-radius: 8px;
+  border-radius: 9px;
   border: 1px dashed var(--divider);
   background: var(--page-secondary);
 }
@@ -723,43 +798,49 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 300px;
+  max-height: 310px;
   overflow-y: auto;
   padding-right: 2px;
 }
 
 .vodsub-sub-item {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 9px;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 13px;
+  border-radius: 10px;
   border: 1px solid var(--divider);
   background: var(--card);
+  transition: border-color 140ms ease, opacity 140ms ease;
+}
+
+.vodsub-sub-item:hover {
+  border-color: color-mix(in srgb, var(--primary) 30%, var(--divider));
 }
 
 .vodsub-sub-item.is-disabled {
-  opacity: 0.62;
+  opacity: 0.6;
 }
 
-.vodsub-sub-main {
+.vodsub-sub-top {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   min-width: 0;
-  flex: 1;
 }
 
 .vodsub-sub-title-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
+  flex: 1;
 }
 
 .vodsub-sub-name {
-  font-size: 13px;
+  font-size: 13.5px;
+  line-height: 20px;
   font-weight: 600;
   color: var(--text-primary);
   overflow: hidden;
@@ -767,43 +848,159 @@
   white-space: nowrap;
 }
 
+.vodsub-stat-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.vodsub-stat-pill.is-success {
+  background: rgba(22, 163, 74, 0.12);
+  color: #16a34a;
+}
+
+.vodsub-stat-pill.is-muted {
+  background: var(--page-secondary);
+  color: var(--text-tertiary);
+}
+
+.vodsub-stat-pill.is-danger {
+  background: rgba(220, 38, 38, 0.12);
+  color: #dc2626;
+}
+
+.vodsub-compact-switch {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.vodsub-compact-switch .pm-switch {
+  min-height: 24px;
+}
+
 .vodsub-sub-url {
   font-size: 12px;
+  line-height: 17px;
   color: var(--text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.vodsub-sub-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 2px;
+}
+
 .vodsub-sub-time {
   font-size: 11px;
   color: var(--text-tertiary);
+  white-space: nowrap;
 }
 
 .vodsub-sub-err {
   font-size: 11px;
   color: #dc2626;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.vodsub-sub-controls {
+.vodsub-sub-actions {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
 }
 
+.vodsub-card-action {
+  height: 23px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.vodsub-card-action:hover:not(:disabled) {
+  background: var(--page-secondary);
+  color: var(--primary);
+}
+
+.vodsub-card-action.is-danger:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.1);
+  color: #dc2626;
+}
+
+.vodsub-card-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 /* 源测速 Tab */
-.vodsub-probe-toolbar {
+.vodsub-probe-head {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
-.vodsub-probe-btns {
-  display: flex;
-  flex-wrap: wrap;
+.vodsub-segmented {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--page-secondary);
+}
+
+.vodsub-seg-item {
+  height: 25px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.vodsub-seg-item:hover {
+  color: var(--text-primary);
+}
+
+.vodsub-seg-item.is-active {
+  background: var(--card);
+  color: var(--text-primary);
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.vodsub-probe-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .vodsub-probe-progress {
@@ -823,40 +1020,12 @@
   white-space: nowrap;
 }
 
-.vodsub-probe-filters {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.vodsub-mini-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.vodsub-mini-pill {
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid var(--divider);
-  background: var(--page-secondary);
-  color: var(--text-secondary);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-  transition: all 140ms ease;
-}
-
-.vodsub-mini-pill.is-active {
-  border-color: var(--primary);
-  background: color-mix(in srgb, var(--primary) 12%, var(--card));
-  color: var(--primary);
-  font-weight: 500;
+.vodsub-probe-search .pui-input {
+  min-height: 34px;
 }
 
 .vodsub-sources-empty {
-  padding: 20px 0;
+  padding: 24px 0;
   text-align: center;
   font-size: 13px;
   color: var(--text-tertiary);
@@ -876,7 +1045,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 7px 10px;
+  padding: 8px 11px;
   border-radius: 8px;
   background: var(--card);
   border: 1px solid var(--divider);
@@ -889,7 +1058,7 @@
 .vodsub-source-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   min-width: 0;
   flex: 1;
 }
@@ -917,16 +1086,6 @@
   text-overflow: ellipsis;
 }
 
-.vodsub-source-origin {
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--page-secondary);
-  color: var(--text-tertiary);
-  font-size: 10px;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
 .vodsub-source-api {
   color: var(--text-tertiary);
   font-size: 11px;
@@ -938,19 +1097,21 @@
 .vodsub-source-right {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-shrink: 0;
 }
 
 .vodsub-latency-badge {
+  min-width: 52px;
   height: 24px;
   padding: 0 8px;
-  border-radius: 5px;
+  border-radius: 6px;
   border: 1px solid var(--divider);
   background: var(--page-secondary);
   color: var(--text-secondary);
   font: inherit;
   font-size: 11px;
+  text-align: center;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   cursor: pointer;
@@ -962,28 +1123,35 @@
 }
 
 .vodsub-latency-badge.is-ok {
-  border-color: rgba(22, 163, 74, 0.3);
-  background: rgba(22, 163, 74, 0.12);
+  border-color: rgba(22, 163, 74, 0.28);
+  background: rgba(22, 163, 74, 0.11);
   color: #16a34a;
 }
 
 .vodsub-latency-badge.is-warn {
-  border-color: rgba(217, 119, 6, 0.3);
-  background: rgba(217, 119, 6, 0.12);
+  border-color: rgba(217, 119, 6, 0.28);
+  background: rgba(217, 119, 6, 0.11);
   color: #d97706;
 }
 
 .vodsub-latency-badge.is-fail {
-  border-color: rgba(220, 38, 38, 0.28);
+  border-color: rgba(220, 38, 38, 0.25);
   background: rgba(220, 38, 38, 0.1);
   color: #dc2626;
+}
+
+/* 参数 Tab */
+.vodsub-params-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
 }
 
 .vodsub-settings-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 4px;
+  gap: 8px;
+  padding-top: 2px;
 }
 
 @media (max-width: 640px) {
@@ -1010,8 +1178,7 @@
   .vodsub-episodes {
     grid-template-columns: repeat(auto-fill, minmax(74px, 1fr));
   }
-  .vodsub-add-row {
-    flex-direction: column;
-    align-items: stretch;
+  .vodsub-params-grid {
+    grid-template-columns: 1fr;
   }
 }

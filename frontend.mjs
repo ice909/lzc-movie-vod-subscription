@@ -60,6 +60,29 @@ function formatSyncTime(ts) {
   }
 }
 
+function formatSubDisplayName(sub) {
+  const rawName = String((sub && sub.name) || "").trim()
+  const rawUrl = String((sub && sub.url) || "").trim()
+  if (
+    rawUrl &&
+    (!rawName ||
+      rawName.startsWith("raw.githubusercontent.com") ||
+      rawName.startsWith("gist.githubusercontent.com"))
+  ) {
+    try {
+      const u = new URL(rawUrl)
+      const parts = u.pathname.split("/").filter(Boolean)
+      const tail = parts.length > 0 ? parts[parts.length - 1] : ""
+      if (parts.length >= 2) {
+        return `${parts[0]} / ${tail || parts[1]}`
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return rawName || "未命名订阅"
+}
+
 function findScrollParent(el) {
   let node = el ? el.parentElement : null
   while (node && node !== document.body && node !== document.documentElement) {
@@ -1157,29 +1180,14 @@ export function register(ctx) {
           activeTab.value === "subs"
             ? h("div", { class: "vodsub-tab-body" }, [
                 h("div", { class: "vodsub-add-card" }, [
-                  h("div", { class: "vodsub-add-title" }, "添加远程订阅或单站接口"),
-                  h(
-                    "div",
-                    { class: "vodsub-add-hint" },
-                    "支持添加多个 MoonTV / LibreTV / LunaTV 订阅链接、纯文本源列表，或单个苹果CMS VOD 接口。"
-                  ),
-                  h(Input, {
-                    modelValue: newSubUrl.value,
-                    placeholder: "https://example.com/config.json 或 /api.php/provide/vod",
-                    clearable: true,
-                    "onUpdate:modelValue": (v) => {
-                      newSubUrl.value = v
-                    },
-                    onEnter: handleAddSubscription,
-                  }),
-                  h("div", { class: "vodsub-add-row" }, [
-                    h("div", { class: "vodsub-add-name" }, [
+                  h("div", { class: "vodsub-add-url-row" }, [
+                    h("div", { class: "vodsub-add-url-input" }, [
                       h(Input, {
-                        modelValue: newSubName.value,
-                        placeholder: "备注名称（选填，留空自动命名）",
+                        modelValue: newSubUrl.value,
+                        placeholder: "粘贴订阅链接或苹果CMS接口地址 (http/https)",
                         clearable: true,
                         "onUpdate:modelValue": (v) => {
-                          newSubName.value = v
+                          newSubUrl.value = v
                         },
                         onEnter: handleAddSubscription,
                       }),
@@ -1192,39 +1200,52 @@ export function register(ctx) {
                         disabled: adding.value || !newSubUrl.value.trim(),
                         onClick: handleAddSubscription,
                       },
-                      () => "添加订阅"
+                      () => "添加"
                     ),
+                  ]),
+                  h("div", { class: "vodsub-add-meta-row" }, [
+                    h(Input, {
+                      modelValue: newSubName.value,
+                      placeholder: "备注名称（选填，支持 MoonTV / LunaTV / 文本源列表）",
+                      clearable: true,
+                      "onUpdate:modelValue": (v) => {
+                        newSubName.value = v
+                      },
+                      onEnter: handleAddSubscription,
+                    }),
                   ]),
                 ]),
 
                 h("div", { class: "vodsub-list-header" }, [
-                  h(
-                    "span",
-                    { class: "vodsub-section-label" },
-                    `已添加订阅（${sharedSubscriptions.value.length}）`
-                  ),
-                  h("div", { class: "vodsub-section-tools" }, [
+                  h("div", { class: "vodsub-list-title-wrap" }, [
+                    h("span", { class: "vodsub-section-label" }, "已添加订阅"),
+                    h("span", { class: "vodsub-count-chip" }, String(sharedSubscriptions.value.length)),
+                  ]),
+                  h("div", { class: "vodsub-header-tools" }, [
                     h(
                       "button",
                       {
                         type: "button",
-                        class: "vodsub-link-btn",
+                        class: [
+                          "vodsub-ghost-btn",
+                          showCustomEditor.value || customSources.value.trim() ? "is-active" : "",
+                        ],
                         onClick: () => {
                           showCustomEditor.value = !showCustomEditor.value
                         },
                       },
-                      showCustomEditor.value ? "收起自定义源" : "自定义文本/JSON源"
+                      showCustomEditor.value ? "收起自定义源" : "自定义源"
                     ),
                     sharedSubscriptions.value.length > 0
                       ? h(
-                          Button,
+                          "button",
                           {
-                            size: "small",
-                            variant: "text",
-                            loading: syncingAll.value,
+                            type: "button",
+                            class: "vodsub-ghost-btn",
+                            disabled: syncingAll.value,
                             onClick: handleSyncAll,
                           },
-                          () => "全部同步"
+                          syncingAll.value ? "同步中..." : "全部同步"
                         )
                       : null,
                   ]),
@@ -1234,7 +1255,7 @@ export function register(ctx) {
                   ? h("div", { class: "vodsub-custom-box" }, [
                       h(Textarea, {
                         modelValue: customSources.value,
-                        rows: 4,
+                        rows: 3,
                         placeholder:
                           "每行一个源：示例源,https://example.com/api.php/provide/vod\n或直接粘贴订阅 JSON",
                         "onUpdate:modelValue": (v) => {
@@ -1258,71 +1279,88 @@ export function register(ctx) {
 
                 sharedSubscriptions.value.length === 0 && !customSources.value.trim()
                   ? h(EmptyState, {
-                      title: "尚未添加任何订阅源",
-                      description: "在上方粘贴订阅链接并点击「添加订阅」，可同时添加多个订阅源自动合并去重。",
+                      title: "尚未添加订阅源",
+                      description: "在上方粘贴订阅链接并点击「添加」，可添加多个订阅源自动合并去重。",
                     })
                   : h(
                       "div",
                       { class: "vodsub-sub-list" },
-                      sharedSubscriptions.value.map((sub) =>
-                        h(
+                      sharedSubscriptions.value.map((sub) => {
+                        const displayName = formatSubDisplayName(sub)
+                        const isSyncingThis = syncingSubId.value === sub.id
+                        return h(
                           "div",
                           {
                             key: sub.id,
                             class: ["vodsub-sub-item", !sub.enabled ? "is-disabled" : ""],
                           },
                           [
-                            h("div", { class: "vodsub-sub-main" }, [
+                            h("div", { class: "vodsub-sub-top" }, [
                               h("div", { class: "vodsub-sub-title-row" }, [
-                                h("span", { class: "vodsub-sub-name", title: sub.name }, sub.name),
+                                h(
+                                  "span",
+                                  { class: "vodsub-sub-name", title: displayName },
+                                  displayName
+                                ),
                                 sub.error
-                                  ? h(Tag, { type: "danger" }, () => "同步异常")
+                                  ? h(
+                                      "span",
+                                      { class: "vodsub-stat-pill is-danger" },
+                                      "同步异常"
+                                    )
                                   : h(
-                                      Tag,
-                                      { type: sub.enabled ? "success" : "default" },
-                                      () => `${sub.sourceCount || 0} 个源`
+                                      "span",
+                                      {
+                                        class: [
+                                          "vodsub-stat-pill",
+                                          sub.enabled ? "is-success" : "is-muted",
+                                        ],
+                                      },
+                                      `${sub.sourceCount || 0} 个源`
                                     ),
                               ]),
-                              h("div", { class: "vodsub-sub-url", title: sub.url }, sub.url),
-                              sub.error
-                                ? h("div", { class: "vodsub-sub-err" }, sub.error)
-                                : sub.syncedAt
-                                  ? h(
-                                      "div",
-                                      { class: "vodsub-sub-time" },
-                                      `同步于 ${formatSyncTime(sub.syncedAt)}`
-                                    )
-                                  : null,
+                              h("div", { class: "vodsub-compact-switch" }, [
+                                h(Switch, {
+                                  checked: Boolean(sub.enabled),
+                                  label: `启用 ${displayName}`,
+                                  onChange: (next) => handleToggleSubscription(sub, next),
+                                }),
+                              ]),
                             ]),
-                            h("div", { class: "vodsub-sub-controls" }, [
-                              h(Switch, {
-                                checked: Boolean(sub.enabled),
-                                label: `启用 ${sub.name}`,
-                                onChange: (next) => handleToggleSubscription(sub, next),
-                              }),
-                              h(
-                                Button,
-                                {
-                                  size: "small",
-                                  variant: "text",
-                                  loading: syncingSubId.value === sub.id,
-                                  onClick: () => handleRefreshSubscription(sub),
-                                },
-                                () => "刷新"
-                              ),
-                              h(
-                                Button,
-                                {
-                                  size: "small",
-                                  variant: "text",
-                                  onClick: () => handleRemoveSubscription(sub),
-                                },
-                                () => "移除"
-                              ),
+                            h("div", { class: "vodsub-sub-url", title: sub.url }, sub.url),
+                            h("div", { class: "vodsub-sub-foot" }, [
+                              sub.error
+                                ? h("span", { class: "vodsub-sub-err", title: sub.error }, sub.error)
+                                : h(
+                                    "span",
+                                    { class: "vodsub-sub-time" },
+                                    sub.syncedAt ? `同步于 ${formatSyncTime(sub.syncedAt)}` : "待同步"
+                                  ),
+                              h("div", { class: "vodsub-sub-actions" }, [
+                                h(
+                                  "button",
+                                  {
+                                    type: "button",
+                                    class: "vodsub-card-action",
+                                    disabled: isSyncingThis,
+                                    onClick: () => handleRefreshSubscription(sub),
+                                  },
+                                  isSyncingThis ? "刷新中..." : "刷新"
+                                ),
+                                h(
+                                  "button",
+                                  {
+                                    type: "button",
+                                    class: "vodsub-card-action is-danger",
+                                    onClick: () => handleRemoveSubscription(sub),
+                                  },
+                                  "移除"
+                                ),
+                              ]),
                             ]),
                           ]
                         )
-                      )
+                      })
                     ),
               ])
             : null,
@@ -1330,65 +1368,13 @@ export function register(ctx) {
           // Tab 2: 影视源可用性探测与启停管理
           activeTab.value === "probe"
             ? h("div", { class: "vodsub-tab-body" }, [
-                h("div", { class: "vodsub-probe-toolbar" }, [
-                  h("div", { class: "vodsub-probe-btns" }, [
-                    h(
-                      Button,
-                      {
-                        size: "small",
-                        variant: probingAll.value ? "danger" : "primary",
-                        onClick: handleBatchProbe,
-                      },
-                      () => (probingAll.value ? "停止测速" : "一键探测可用性")
-                    ),
-                    sourceStats.value.fail > 0
-                      ? h(
-                          Button,
-                          {
-                            size: "small",
-                            variant: "default",
-                            disabled: probingAll.value,
-                            onClick: handleDisableFailedSources,
-                          },
-                          () => `禁用失效源 (${sourceStats.value.fail})`
-                        )
-                      : null,
-                    sourceStats.value.disabled > 0
-                      ? h(
-                          Button,
-                          {
-                            size: "small",
-                            variant: "text",
-                            disabled: probingAll.value,
-                            onClick: handleEnableAllSources,
-                          },
-                          () => "全部启用"
-                        )
-                      : null,
-                  ]),
-                  probingAll.value && probeTotalCount.value > 0
-                    ? h("div", { class: "vodsub-probe-progress" }, [
-                        h(Progress, {
-                          percent: Math.round((probeDoneCount.value / probeTotalCount.value) * 100),
-                          status: "normal",
-                          showText: false,
-                        }),
-                        h(
-                          "span",
-                          { class: "vodsub-probe-progress-text" },
-                          `${probeDoneCount.value} / ${probeTotalCount.value}`
-                        ),
-                      ])
-                    : null,
-                ]),
-
-                h("div", { class: "vodsub-probe-filters" }, [
-                  h("div", { class: "vodsub-mini-pills" }, [
+                h("div", { class: "vodsub-probe-head" }, [
+                  h("div", { class: "vodsub-segmented" }, [
                     [
-                      { key: "all", label: `全部 (${sourceStats.value.total})` },
-                      { key: "ok", label: `可用 (${sourceStats.value.ok})` },
-                      { key: "fail", label: `失效 (${sourceStats.value.fail})` },
-                      { key: "disabled", label: `已禁用 (${sourceStats.value.disabled})` },
+                      { key: "all", label: `全部 ${sourceStats.value.total}` },
+                      { key: "ok", label: `可用 ${sourceStats.value.ok}` },
+                      { key: "fail", label: `失效 ${sourceStats.value.fail}` },
+                      { key: "disabled", label: `停用 ${sourceStats.value.disabled}` },
                     ].map((f) =>
                       h(
                         "button",
@@ -1396,7 +1382,7 @@ export function register(ctx) {
                           key: f.key,
                           type: "button",
                           class: [
-                            "vodsub-mini-pill",
+                            "vodsub-seg-item",
                             sourceFilter.value === f.key ? "is-active" : "",
                           ],
                           onClick: () => {
@@ -1407,9 +1393,62 @@ export function register(ctx) {
                       )
                     ),
                   ]),
+                  h("div", { class: "vodsub-probe-btns" }, [
+                    sourceStats.value.fail > 0
+                      ? h(
+                          "button",
+                          {
+                            type: "button",
+                            class: "vodsub-ghost-btn",
+                            disabled: probingAll.value,
+                            onClick: handleDisableFailedSources,
+                          },
+                          `禁用失效 (${sourceStats.value.fail})`
+                        )
+                      : null,
+                    sourceStats.value.disabled > 0
+                      ? h(
+                          "button",
+                          {
+                            type: "button",
+                            class: "vodsub-ghost-btn",
+                            disabled: probingAll.value,
+                            onClick: handleEnableAllSources,
+                          },
+                          "全部启用"
+                        )
+                      : null,
+                    h(
+                      Button,
+                      {
+                        size: "small",
+                        variant: probingAll.value ? "danger" : "primary",
+                        onClick: handleBatchProbe,
+                      },
+                      () => (probingAll.value ? "停止" : "一键测速")
+                    ),
+                  ]),
+                ]),
+
+                probingAll.value && probeTotalCount.value > 0
+                  ? h("div", { class: "vodsub-probe-progress" }, [
+                      h(Progress, {
+                        percent: Math.round((probeDoneCount.value / probeTotalCount.value) * 100),
+                        status: "normal",
+                        showText: false,
+                      }),
+                      h(
+                        "span",
+                        { class: "vodsub-probe-progress-text" },
+                        `${probeDoneCount.value} / ${probeTotalCount.value}`
+                      ),
+                    ])
+                  : null,
+
+                h("div", { class: "vodsub-probe-search" }, [
                   h(Input, {
                     modelValue: sourceKeyword.value,
-                    placeholder: "按源名称、订阅名或域名筛选...",
+                    placeholder: "搜索源名称或域名...",
                     clearable: true,
                     "onUpdate:modelValue": (v) => {
                       sourceKeyword.value = v
@@ -1447,9 +1486,6 @@ export function register(ctx) {
                               h("div", { class: "vodsub-source-meta" }, [
                                 h("div", { class: "vodsub-source-name-row" }, [
                                   h("span", { class: "vodsub-source-name" }, s.name),
-                                  s.originName
-                                    ? h("span", { class: "vodsub-source-origin" }, s.originName)
-                                    : null,
                                 ]),
                                 h("span", { class: "vodsub-source-api", title: s.api }, s.api),
                               ]),
@@ -1465,16 +1501,18 @@ export function register(ctx) {
                                   onClick: () => handleProbeSingleSource(s),
                                 },
                                 isTesting
-                                  ? "探测中..."
+                                  ? "测速..."
                                   : p
                                     ? p.message || (p.ok ? `${p.latencyMs}ms` : "不可用")
                                     : "测速"
                               ),
-                              h(Switch, {
-                                checked: Boolean(s.enabled),
-                                label: `启用 ${s.name}`,
-                                onChange: (next) => handleToggleSource(s, next),
-                              }),
+                              h("div", { class: "vodsub-compact-switch" }, [
+                                h(Switch, {
+                                  checked: Boolean(s.enabled),
+                                  label: `启用 ${s.name}`,
+                                  onChange: (next) => handleToggleSource(s, next),
+                                }),
+                              ]),
                             ]),
                           ]
                         )
@@ -1486,42 +1524,45 @@ export function register(ctx) {
           // Tab 3: 请求与并发参数
           activeTab.value === "params"
             ? h("div", { class: "vodsub-tab-body" }, [
-                h(
-                  FormItem,
-                  {
-                    label: "单源请求超时（毫秒）",
-                    description: "建议 4000~10000，避免慢源拖慢搜索和测速响应。",
-                  },
-                  () =>
-                    h(Input, {
-                      modelValue: timeoutMs.value,
-                      type: "number",
-                      placeholder: "6000",
-                      "onUpdate:modelValue": (v) => {
-                        timeoutMs.value = v
-                      },
-                    })
-                ),
-                h(
-                  FormItem,
-                  {
-                    label: "聚合搜索最大并发源数",
-                    description: "搜索与跨源匹配时自动优先挑选测速最快的前 N 个启用源（1~32）。",
-                  },
-                  () =>
-                    h(Input, {
-                      modelValue: maxSources.value,
-                      type: "number",
-                      placeholder: "12",
-                      "onUpdate:modelValue": (v) => {
-                        maxSources.value = v
-                      },
-                    })
-                ),
+                h("div", { class: "vodsub-params-grid" }, [
+                  h(
+                    FormItem,
+                    {
+                      label: "单源超时（毫秒）",
+                      description: "建议 4000 ~ 10000",
+                    },
+                    () =>
+                      h(Input, {
+                        modelValue: timeoutMs.value,
+                        type: "number",
+                        placeholder: "6000",
+                        "onUpdate:modelValue": (v) => {
+                          timeoutMs.value = v
+                        },
+                      })
+                  ),
+                  h(
+                    FormItem,
+                    {
+                      label: "搜索并发源数",
+                      description: "优先挑选低延迟源（1 ~ 32）",
+                    },
+                    () =>
+                      h(Input, {
+                        modelValue: maxSources.value,
+                        type: "number",
+                        placeholder: "12",
+                        "onUpdate:modelValue": (v) => {
+                          maxSources.value = v
+                        },
+                      })
+                  ),
+                ]),
                 h("div", { class: "vodsub-settings-actions" }, [
                   h(
                     Button,
                     {
+                      size: "small",
                       variant: "primary",
                       loading: savingParams.value,
                       onClick: handleSaveParams,
@@ -1531,6 +1572,7 @@ export function register(ctx) {
                   h(
                     Button,
                     {
+                      size: "small",
                       variant: "default",
                       onClick: async () => {
                         const res = await ctx.plugin.invoke("clearProbeCache")
@@ -1552,7 +1594,7 @@ export function register(ctx) {
 
   function openSettingsDialog(initialTab = "subs", onChanged = null) {
     ctx.ui.openDialog({
-      title: "在线影视设置",
+      title: "设置",
       component: VodSettingsDialog,
       props: {
         initialTab: typeof initialTab === "string" ? initialTab : "subs",
@@ -2004,12 +2046,12 @@ export function register(ctx) {
             {
               type: "button",
               class: ["vodsub-header-btn", !hasSources ? "is-highlight" : ""],
-              title: "管理订阅源与测速",
+              title: "设置",
               onClick: () => openSettingsDialog("subs"),
             },
             [
               renderSettingsIcon(),
-              h("span", "订阅设置"),
+              h("span", "设置"),
               hasSources
                 ? h("span", { class: "vodsub-header-badge" }, String(sharedSources.value.length))
                 : null,
