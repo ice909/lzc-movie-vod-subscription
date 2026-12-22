@@ -189,6 +189,7 @@ export function register(ctx) {
     Button,
     Input,
     Textarea,
+    Select,
     Tabs,
     Tag,
     Progress,
@@ -1625,25 +1626,31 @@ export function register(ctx) {
         return rawItems.value
       })
 
-      const sourcePills = computed(() => {
-        const list = [
-          {
-            key: "",
-            label: submittedKeyword.value ? "全部来源" : "优选源",
-            count: submittedKeyword.value ? items.value.length || undefined : undefined,
-            probe: null,
-          },
-        ]
+      const sourceOptions = computed(() => {
+        const defaultLabel = submittedKeyword.value
+          ? items.value.length > 0
+            ? `全部订阅源 (${items.value.length})`
+            : "全部订阅源"
+          : activeBrowseSourceName.value && !selectedSource.value
+            ? `优选源 · ${activeBrowseSourceName.value}`
+            : "优选订阅源"
+
+        const list = [{ value: "", label: defaultLabel }]
         for (const s of sharedSources.value) {
+          const p = sharedProbeMap.value[s.key] || s.probe || null
           const count =
             submittedKeyword.value && typeof sourceCounts.value[s.key] === "number"
               ? sourceCounts.value[s.key]
               : undefined
+          let suffix = ""
+          if (typeof count === "number") {
+            suffix = ` (${count})`
+          } else if (p) {
+            suffix = p.ok ? ` · ${p.latencyMs}ms` : " · 不可用"
+          }
           list.push({
-            key: s.key,
-            label: s.name,
-            count,
-            probe: sharedProbeMap.value[s.key] || s.probe || null,
+            value: s.key,
+            label: `${s.name}${suffix}`,
           })
         }
         return list
@@ -2071,67 +2078,19 @@ export function register(ctx) {
               ])
             : null,
 
-          // 顶部轻量来源胶囊栏 + 快速测速入口
+          // 顶部来源下拉框 + 快速测速入口
           sharedSources.value.length > 0
             ? h("div", { class: "vodsub-subbar" }, [
-                h("div", { class: "vodsub-pills-scroll" }, [
-                  h(
-                    "div",
-                    { class: "vodsub-pills-track" },
-                    sourcePills.value.map((pill) => {
-                      const active = selectedSource.value === pill.key
-                      const p = pill.probe
-                      const dotClass = p
-                        ? p.ok && p.streamOk
-                          ? "is-ok"
-                          : p.ok
-                            ? "is-warn"
-                            : "is-fail"
-                        : ""
-                      return h(
-                        "button",
-                        {
-                          key: pill.key || "__all__",
-                          type: "button",
-                          class: ["vodsub-source-pill", active ? "is-active" : ""],
-                          onClick: () => {
-                            selectedSource.value = pill.key
-                          },
-                        },
-                        [
-                          dotClass
-                            ? h("span", { class: ["vodsub-pill-dot", dotClass] })
-                            : null,
-                          h("span", pill.label),
-                          typeof pill.count === "number"
-                            ? h("span", { class: "vodsub-pill-count" }, String(pill.count))
-                            : null,
-                        ]
-                      )
-                    })
-                  ),
-                ]),
-                h("div", { class: "vodsub-subbar-right" }, [
-                  submittedKeyword.value
-                    ? h("div", { class: "vodsub-active-query" }, [
-                        h("span", `搜索「${submittedKeyword.value}」`),
-                        h(
-                          "button",
-                          {
-                            type: "button",
-                            class: "vodsub-link-btn",
-                            onClick: clearSearch,
-                          },
-                          "返回最新"
-                        ),
-                      ])
-                    : activeBrowseSourceName.value && !selectedSource.value
-                      ? h(
-                          "span",
-                          { class: "vodsub-current-source-hint" },
-                          `当前：${activeBrowseSourceName.value}`
-                        )
-                      : null,
+                h("div", { class: "vodsub-subbar-left" }, [
+                  h("div", { class: "vodsub-source-select" }, [
+                    h(Select, {
+                      modelValue: selectedSource.value,
+                      options: sourceOptions.value,
+                      "onUpdate:modelValue": (v) => {
+                        selectedSource.value = String(v || "")
+                      },
+                    }),
+                  ]),
                   h(
                     "button",
                     {
@@ -2147,6 +2106,22 @@ export function register(ctx) {
                     ]
                   ),
                 ]),
+                submittedKeyword.value
+                  ? h("div", { class: "vodsub-subbar-right" }, [
+                      h("div", { class: "vodsub-active-query" }, [
+                        h("span", `搜索「${submittedKeyword.value}」`),
+                        h(
+                          "button",
+                          {
+                            type: "button",
+                            class: "vodsub-link-btn",
+                            onClick: clearSearch,
+                          },
+                          "返回最新"
+                        ),
+                      ]),
+                    ])
+                  : null,
               ])
             : null,
 
