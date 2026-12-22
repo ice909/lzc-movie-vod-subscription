@@ -1,12 +1,24 @@
-import { computed, defineComponent, h, onMounted, ref, watch } from "vue"
+import {
+  Teleport,
+  computed,
+  defineComponent,
+  h,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+} from "vue"
 
 const MAX_PLAYLIST_ITEMS = 100
+const PROBE_CONCURRENCY = 4
 
 function normalizeTitleKey(title) {
   return String(title || "")
     .trim()
     .toLowerCase()
-    .replace(/[\s·\-_:：()（）【】[\]]+/g, "")
+    .replace(/[\s·\-_:：()（）【】[\]《》"'“”‘’!！?？,，.。]+/g, "")
 }
 
 function groupByTitle(items) {
@@ -22,7 +34,9 @@ function groupByTitle(items) {
       }
       map.set(key, group)
     } else {
-      group.variants.push(item)
+      if (!group.variants.some((v) => v.id === item.id)) {
+        group.variants.push(item)
+      }
       if (!group.poster && item.poster) group.poster = item.poster
       if (!group.remarks && item.remarks) group.remarks = item.remarks
       if (!group.blurb && item.blurb) group.blurb = item.blurb
@@ -34,15 +48,204 @@ function groupByTitle(items) {
 function formatSyncTime(ts) {
   if (!ts) return ""
   try {
-    return new Date(ts).toLocaleString()
+    return new Date(ts).toLocaleString(undefined, {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    })
   } catch {
     return ""
   }
 }
 
+function findScrollParent(el) {
+  let node = el ? el.parentElement : null
+  while (node && node !== document.body && node !== document.documentElement) {
+    const style = window.getComputedStyle(node)
+    const overflowY = style ? style.overflowY : ""
+    if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") {
+      return node
+    }
+    node = node.parentElement
+  }
+  return null
+}
+
+function renderSearchIcon() {
+  return h(
+    "svg",
+    {
+      class: "vodsub-svg-icon",
+      width: "15",
+      height: "15",
+      viewBox: "0 0 20 20",
+      fill: "none",
+      "aria-hidden": "true",
+    },
+    [
+      h("circle", {
+        cx: "9",
+        cy: "9",
+        r: "5.8",
+        stroke: "currentColor",
+        "stroke-width": "1.7",
+      }),
+      h("path", {
+        d: "M13.5 13.5L17.2 17.2",
+        stroke: "currentColor",
+        "stroke-width": "1.7",
+        "stroke-linecap": "round",
+      }),
+    ]
+  )
+}
+
+function renderSettingsIcon() {
+  return h(
+    "svg",
+    {
+      class: "vodsub-svg-icon",
+      width: "15",
+      height: "15",
+      viewBox: "0 0 20 20",
+      fill: "none",
+      "aria-hidden": "true",
+    },
+    [
+      h("path", {
+        d: "M3.5 5.5H16.5M3.5 10H16.5M3.5 14.5H16.5",
+        stroke: "currentColor",
+        "stroke-width": "1.6",
+        "stroke-linecap": "round",
+      }),
+      h("circle", {
+        cx: "7",
+        cy: "5.5",
+        r: "1.8",
+        fill: "var(--card)",
+        stroke: "currentColor",
+        "stroke-width": "1.5",
+      }),
+      h("circle", {
+        cx: "13",
+        cy: "10",
+        r: "1.8",
+        fill: "var(--card)",
+        stroke: "currentColor",
+        "stroke-width": "1.5",
+      }),
+      h("circle", {
+        cx: "8.5",
+        cy: "14.5",
+        r: "1.8",
+        fill: "var(--card)",
+        stroke: "currentColor",
+        "stroke-width": "1.5",
+      }),
+    ]
+  )
+}
+
+function renderBoltIcon() {
+  return h(
+    "svg",
+    {
+      class: "vodsub-svg-icon",
+      width: "13",
+      height: "13",
+      viewBox: "0 0 16 16",
+      fill: "none",
+      "aria-hidden": "true",
+    },
+    [
+      h("path", {
+        d: "M8.8 1.8L3.5 9.1H7.7L7.1 14.2L12.5 6.9H8.3L8.8 1.8Z",
+        stroke: "currentColor",
+        "stroke-width": "1.4",
+        "stroke-linejoin": "round",
+      }),
+    ]
+  )
+}
+
+async function runConcurrentPool(items, concurrency, worker, shouldStop) {
+  let cursor = 0
+  const limit = Math.max(1, Math.min(concurrency, items.length))
+  const runners = Array.from({ length: limit }, async () => {
+    while (cursor < items.length) {
+      if (shouldStop && shouldStop()) break
+      const idx = cursor++
+      await worker(items[idx], idx)
+    }
+  })
+  await Promise.all(runners)
+}
+
 export function register(ctx) {
-  const { PosterCard, Button, Input, Textarea, Select, Tabs, Tag, FormItem, EmptyState, Loading } =
-    ctx.ui.components
+  const {
+    PosterCard,
+    Button,
+    Input,
+    Textarea,
+    Tabs,
+    Tag,
+    Progress,
+    FormItem,
+    EmptyState,
+    Loading,
+    Switch,
+  } = ctx.ui.components
+
+  // 跨组件共享响应式状态（设置弹窗、浏览页、首页栏目与全局搜索保持实时同步）
+  const sharedSources = ref([])
+  const sharedAllSources = ref([])
+  const sharedSubscriptions = ref([])
+  const sharedProbeMap = ref({})
+  const sharedSyncedAt = ref(0)
+  const sharedRemoteError = ref("")
+  const sharedConfig = ref({
+    timeoutMs: 6000,
+    maxSources: 12,
+    customSources: "",
+  })
+  const stateVersion = ref(0)
+
+  function syncSharedState(res, bumpVersion = false) {
+    if (!res || typeof res !== "object") return
+    if (Array.isArray(res.sources)) sharedSources.value = res.sources
+    if (Array.isArray(res.allSources)) sharedAllSources.value = res.allSources
+    if (Array.isArray(res.subscriptions)) sharedSubscriptions.value = res.subscriptions
+    if (res.probeMap && typeof res.probeMap === "object") {
+      sharedProbeMap.value = { ...sharedProbeMap.value, ...res.probeMap }
+    }
+    if (typeof res.syncedAt === "number") sharedSyncedAt.value = res.syncedAt
+    if (typeof res.remoteError === "string") sharedRemoteError.value = res.remoteError
+    if (res.config && typeof res.config === "object") {
+      sharedConfig.value = {
+        ...sharedConfig.value,
+        ...res.config,
+      }
+    }
+    if (bumpVersion) {
+      stateVersion.value++
+    }
+  }
+
+  function updateSingleProbeRecord(sourceKey, probeEntry) {
+    if (!sourceKey || !probeEntry) return
+    sharedProbeMap.value = {
+      ...sharedProbeMap.value,
+      [sourceKey]: probeEntry,
+    }
+    sharedAllSources.value = sharedAllSources.value.map((s) =>
+      s.key === sourceKey ? { ...s, probe: probeEntry } : s
+    )
+    sharedSources.value = sharedSources.value.map((s) =>
+      s.key === sourceKey ? { ...s, probe: probeEntry } : s
+    )
+  }
 
   async function playEpisodes(vod, line, episodeIndex) {
     const episodes = Array.isArray(line && line.episodes) ? line.episodes : []
@@ -53,7 +256,10 @@ export function register(ctx) {
 
     let sliceStart = 0
     if (episodes.length > MAX_PLAYLIST_ITEMS) {
-      sliceStart = Math.max(0, Math.min(episodeIndex - 10, episodes.length - MAX_PLAYLIST_ITEMS))
+      sliceStart = Math.max(
+        0,
+        Math.min(episodeIndex - 10, episodes.length - MAX_PLAYLIST_ITEMS)
+      )
     }
     const sliced = episodes.slice(sliceStart, sliceStart + MAX_PLAYLIST_ITEMS)
     const startIndex = Math.max(0, episodeIndex - sliceStart)
@@ -76,34 +282,70 @@ export function register(ctx) {
     }
   }
 
-  // ===== 影片详情 / 换源 / 选集弹窗 =====
+  // ===== 影片详情 / 跨源可用性探测 / 换源选集弹窗 =====
   const VodDetailDialog = defineComponent({
     name: "VodSubDetailDialog",
     props: {
       item: { type: Object, required: true },
     },
     setup(props) {
-      const variants = computed(() =>
+      const initialList =
         Array.isArray(props.item.variants) && props.item.variants.length > 0
-          ? props.item.variants
+          ? [...props.item.variants]
           : [props.item]
-      )
-      const activeVariantIdx = ref(0)
+
+      const variants = ref(initialList)
+      const activeSourceId = ref(initialList[0] ? initialList[0].id : "")
       const activeLineIdx = ref("0")
+      const reverseOrder = ref(false)
       const loadingDetail = ref(false)
+      const matchingSources = ref(false)
+      const probingCount = ref(0)
+      const userManuallyPicked = ref(false)
       const detailCache = ref({})
+      // probeState[variant.id] = { state: "probing" | "ok" | "fail", latencyMs, message, lineResults }
+      const probeState = reactive({})
+      let unmounted = false
+      let probeRunSeq = 0
+
+      for (const v of initialList) {
+        if (Array.isArray(v.lines) && v.lines.length > 0) {
+          detailCache.value[v.id] = v
+        }
+      }
 
       const currentVod = computed(() => {
-        const base = variants.value[activeVariantIdx.value] || variants.value[0]
+        const base =
+          variants.value.find((v) => v.id === activeSourceId.value) || variants.value[0] || props.item
         return detailCache.value[base.id] || base
       })
 
-      const lineTabs = computed(() =>
-        (currentVod.value.lines || []).map((l, idx) => ({
-          key: String(idx),
-          label: `${l.name} (${l.episodes.length})`,
-        }))
+      const currentProbe = computed(() => probeState[currentVod.value.id] || null)
+
+      const availableVariants = computed(() =>
+        variants.value
+          .filter((v) => probeState[v.id] && probeState[v.id].state === "ok")
+          .sort((a, b) => (probeState[a.id].latencyMs || 99999) - (probeState[b.id].latencyMs || 99999))
       )
+
+      const fastestVariant = computed(() => availableVariants.value[0] || null)
+
+      const lineTabs = computed(() => {
+        const lines = currentVod.value.lines || []
+        const lineRes = (currentProbe.value && currentProbe.value.lineResults) || {}
+        return lines.map((l, idx) => {
+          const lr = lineRes[String(idx)]
+          const suffix = lr
+            ? lr.ok
+              ? ` · ${lr.latencyMs}ms`
+              : ` · ${lr.message || "不可用"}`
+            : ""
+          return {
+            key: String(idx),
+            label: `${l.name} (${l.episodes.length})${suffix}`,
+          }
+        })
+      })
 
       const currentLine = computed(() => {
         const lines = currentVod.value.lines || []
@@ -111,41 +353,194 @@ export function register(ctx) {
         return lines[idx] || lines[0] || null
       })
 
+      const displayedEpisodes = computed(() => {
+        const list = currentLine.value ? currentLine.value.episodes : []
+        const mapped = list.map((ep, idx) => ({ ep, originalIndex: idx }))
+        return reverseOrder.value ? [...mapped].reverse() : mapped
+      })
+
       async function ensureDetail(vod) {
-        if (!vod || (Array.isArray(vod.lines) && vod.lines.length > 0)) return
-        if (detailCache.value[vod.id]) return
+        if (!vod) return
+        const cached = detailCache.value[vod.id]
+        if (cached && Array.isArray(cached.lines) && cached.lines.length > 0) return
+        if (Array.isArray(vod.lines) && vod.lines.length > 0) {
+          detailCache.value = { ...detailCache.value, [vod.id]: vod }
+          return
+        }
         loadingDetail.value = true
         try {
           const fresh = await ctx.plugin.invoke("getDetail", {
             sourceKey: vod.sourceKey,
             vodId: vod.vodId,
           })
-          if (fresh) {
+          if (!unmounted && fresh) {
             detailCache.value = { ...detailCache.value, [vod.id]: fresh }
           }
         } catch (err) {
-          ctx.ui.toast.error(err && err.message ? err.message : "加载影片详情失败")
+          if (!unmounted) {
+            ctx.ui.toast.error(err && err.message ? err.message : "加载影片详情失败")
+          }
         } finally {
-          loadingDetail.value = false
+          if (!unmounted) {
+            loadingDetail.value = false
+          }
         }
       }
 
-      watch(
-        activeVariantIdx,
-        () => {
-          activeLineIdx.value = "0"
-          ensureDetail(currentVod.value)
-        },
-        { immediate: true }
-      )
+      function maybeAutoFallback() {
+        if (userManuallyPicked.value) return
+        const curId = currentVod.value.id
+        const curStatus = probeState[curId]
+        if (curStatus && curStatus.state === "fail" && fastestVariant.value) {
+          const best = fastestVariant.value
+          if (best.id !== curId) {
+            activeSourceId.value = best.id
+            activeLineIdx.value = "0"
+            ctx.ui.toast.info(`当前源不可用，已自动切换至「${best.sourceName}」`)
+          }
+        }
+      }
+
+      async function probeSingleVariant(v, seq) {
+        if (!v || unmounted || seq !== probeRunSeq) return
+        probeState[v.id] = {
+          state: "probing",
+          latencyMs: 0,
+          message: "探测中",
+          lineResults: {},
+        }
+        probingCount.value++
+        try {
+          const knownDetail = detailCache.value[v.id] || (Array.isArray(v.lines) && v.lines.length > 0 ? v : null)
+          const res = await ctx.plugin.invoke("probeVodSource", {
+            sourceKey: v.sourceKey,
+            vodId: v.vodId,
+            detail: knownDetail,
+          })
+          if (unmounted || seq !== probeRunSeq) return
+          if (res && res.detail) {
+            detailCache.value = { ...detailCache.value, [v.id]: res.detail }
+          }
+          const ok = Boolean(res && res.ok)
+          probeState[v.id] = {
+            state: ok ? "ok" : "fail",
+            latencyMs: Number((res && res.latencyMs) || 0),
+            message: String((res && res.message) || (ok ? "可用" : "不可用")),
+            lineResults: (res && res.lineResults) || {},
+          }
+          updateSingleProbeRecord(v.sourceKey, {
+            ok,
+            streamOk: ok,
+            status: ok ? "available" : "unavailable",
+            latencyMs: Number((res && res.latencyMs) || 0),
+            message: String((res && res.message) || ""),
+            checkedAt: Date.now(),
+          })
+
+          // 若当前源首条线路不可用而其它线路可用，自动切到可用线路
+          if (v.id === currentVod.value.id && res && res.lineResults) {
+            const curLineRes = res.lineResults[activeLineIdx.value]
+            if (curLineRes && !curLineRes.ok) {
+              const firstGoodLine = Object.keys(res.lineResults).find(
+                (k) => res.lineResults[k] && res.lineResults[k].ok
+              )
+              if (firstGoodLine !== undefined) {
+                activeLineIdx.value = String(firstGoodLine)
+              }
+            }
+          }
+          maybeAutoFallback()
+        } catch {
+          if (!unmounted && seq === probeRunSeq) {
+            probeState[v.id] = {
+              state: "fail",
+              latencyMs: 0,
+              message: "探测失败",
+              lineResults: {},
+            }
+            maybeAutoFallback()
+          }
+        } finally {
+          if (!unmounted) {
+            probingCount.value = Math.max(0, probingCount.value - 1)
+          }
+        }
+      }
+
+      async function probeAllVariants(forceAll = false) {
+        const seq = forceAll ? ++probeRunSeq : probeRunSeq || ++probeRunSeq
+        const targets = variants.value.filter(
+          (v) => forceAll || !probeState[v.id]
+        )
+        if (targets.length === 0) return
+        await runConcurrentPool(
+          targets,
+          PROBE_CONCURRENCY,
+          (v) => probeSingleVariant(v, seq),
+          () => unmounted || seq !== probeRunSeq
+        )
+      }
+
+      async function discoverMoreSources() {
+        const base = variants.value[0]
+        if (!base || !base.title || variants.value.length > 1) return
+        matchingSources.value = true
+        try {
+          const res = await ctx.plugin.invoke("matchMovieSources", {
+            title: base.title,
+            year: base.year,
+            excludeSourceKey: base.sourceKey,
+          })
+          if (unmounted) return
+          const extra = Array.isArray(res && res.variants) ? res.variants : []
+          if (extra.length > 0) {
+            const seen = new Set(variants.value.map((v) => v.sourceKey))
+            const appended = []
+            for (const item of extra) {
+              if (!seen.has(item.sourceKey)) {
+                seen.add(item.sourceKey)
+                appended.push(item)
+                if (Array.isArray(item.lines) && item.lines.length > 0) {
+                  detailCache.value = { ...detailCache.value, [item.id]: item }
+                }
+              }
+            }
+            if (appended.length > 0) {
+              variants.value = [...variants.value, ...appended]
+              void probeAllVariants(false)
+            }
+          }
+        } catch {
+          // 跨源匹配失败静默降级，不影响主源播放
+        } finally {
+          if (!unmounted) {
+            matchingSources.value = false
+          }
+        }
+      }
+
+      watch(activeSourceId, () => {
+        activeLineIdx.value = "0"
+        void ensureDetail(currentVod.value)
+      })
 
       onMounted(() => {
-        ensureDetail(currentVod.value)
+        void ensureDetail(currentVod.value)
+        probeRunSeq = 1
+        void probeAllVariants(true)
+        void discoverMoreSources()
+      })
+
+      onBeforeUnmount(() => {
+        unmounted = true
+        probeRunSeq++
       })
 
       return () => {
         const vod = currentVod.value
         const metaParts = [vod.year, vod.area, vod.typeName, vod.remarks].filter(Boolean)
+        const curP = currentProbe.value
+        const best = fastestVariant.value
 
         return h("div", { class: "vodsub-dialog" }, [
           h("div", { class: "vodsub-header" }, [
@@ -161,6 +556,25 @@ export function register(ctx) {
               h("div", { class: "vodsub-title-row" }, [
                 h("h3", { class: "vodsub-title" }, vod.title),
                 h(Tag, { type: "info" }, () => vod.sourceName),
+                curP
+                  ? h(
+                      Tag,
+                      {
+                        type:
+                          curP.state === "ok"
+                            ? "success"
+                            : curP.state === "fail"
+                              ? "danger"
+                              : "default",
+                      },
+                      () =>
+                        curP.state === "ok"
+                          ? `可用 · ${curP.message}`
+                          : curP.state === "fail"
+                            ? curP.message
+                            : "测速中..."
+                    )
+                  : null,
               ]),
               metaParts.length > 0 ? h("div", { class: "vodsub-meta" }, metaParts.join(" · ")) : null,
               vod.actor ? h("div", { class: "vodsub-subline" }, `主演：${vod.actor}`) : null,
@@ -172,7 +586,10 @@ export function register(ctx) {
                       {
                         variant: "primary",
                         size: "small",
-                        onClick: () => playEpisodes(vod, currentLine.value, 0),
+                        onClick: () => {
+                          userManuallyPicked.value = true
+                          playEpisodes(vod, currentLine.value, 0)
+                        },
                       },
                       () =>
                         currentLine.value.episodes.length > 1
@@ -184,52 +601,143 @@ export function register(ctx) {
             ]),
           ]),
 
-          variants.value.length > 1
-            ? h("div", { class: "vodsub-section" }, [
-                h("div", { class: "vodsub-section-label" }, `切换来源（${variants.value.length}）`),
-                h(
-                  "div",
-                  { class: "vodsub-source-list" },
-                  variants.value.map((v, idx) =>
-                    h(
-                      Button,
+          // 影片来源切换 & 实时可用性探测面板
+          h("div", { class: "vodsub-section" }, [
+            h("div", { class: "vodsub-section-head" }, [
+              h("div", { class: "vodsub-section-title-wrap" }, [
+                h("span", { class: "vodsub-section-label" }, `影片来源（${variants.value.length}）`),
+                matchingSources.value
+                  ? h("span", { class: "vodsub-probe-summary" }, "正在匹配其他源...")
+                  : probingCount.value > 0
+                    ? h("span", { class: "vodsub-probe-summary" }, `正在探测 (${probingCount.value})...`)
+                    : h(
+                        "span",
+                        { class: "vodsub-probe-summary" },
+                        `可用 ${availableVariants.value.length}/${variants.value.length}`
+                      ),
+              ]),
+              h("div", { class: "vodsub-section-tools" }, [
+                best && best.id !== vod.id
+                  ? h(
+                      "button",
                       {
-                        key: v.id,
-                        size: "small",
-                        variant: idx === activeVariantIdx.value ? "primary" : "default",
+                        type: "button",
+                        class: "vodsub-link-btn",
                         onClick: () => {
-                          activeVariantIdx.value = idx
+                          userManuallyPicked.value = true
+                          activeSourceId.value = best.id
                         },
                       },
-                      () => (v.remarks ? `${v.sourceName} · ${v.remarks}` : v.sourceName)
+                      `切到最快 (${best.sourceName})`
                     )
-                  )
+                  : null,
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "vodsub-link-btn",
+                    disabled: probingCount.value > 0,
+                    onClick: () => probeAllVariants(true),
+                  },
+                  probingCount.value > 0 ? "探测中" : "重新探测"
                 ),
-              ])
-            : null,
+              ]),
+            ]),
+            h(
+              "div",
+              { class: "vodsub-source-list" },
+              variants.value.map((v) => {
+                const p = probeState[v.id]
+                const isActive = v.id === vod.id
+                const statusClass = p
+                  ? p.state === "ok"
+                    ? "is-ok"
+                    : p.state === "fail"
+                      ? "is-fail"
+                      : "is-probing"
+                  : "is-idle"
 
+                return h(
+                  "button",
+                  {
+                    key: v.id,
+                    type: "button",
+                    class: [
+                      "vodsub-variant-chip",
+                      isActive ? "is-active" : "",
+                      statusClass,
+                    ],
+                    onClick: () => {
+                      userManuallyPicked.value = true
+                      activeSourceId.value = v.id
+                    },
+                  },
+                  [
+                    h("span", { class: ["vodsub-status-dot", statusClass] }),
+                    h("span", { class: "vodsub-variant-name" }, v.sourceName),
+                    v.remarks
+                      ? h("span", { class: "vodsub-variant-remark" }, v.remarks)
+                      : null,
+                    p
+                      ? h(
+                          "span",
+                          { class: ["vodsub-variant-latency", statusClass] },
+                          p.state === "probing" ? "测速..." : p.message
+                        )
+                      : null,
+                  ]
+                )
+              })
+            ),
+          ]),
+
+          // 线路与选集
           h("div", { class: "vodsub-section" }, [
-            loadingDetail.value
+            loadingDetail.value && (!vod.lines || vod.lines.length === 0)
               ? h("div", { class: "vodsub-loading" }, [h(Loading), h("span", "正在加载选集...")])
               : lineTabs.value.length === 0
                 ? h(EmptyState, {
-                    title: "暂无可直连播放的地址",
-                    description: "可以尝试切换其他订阅源，或在订阅设置中添加更多源。",
+                    title: "该来源暂无可直连播放的剧集",
+                    description:
+                      availableVariants.value.length > 0
+                        ? "上方已探测到其他可用来源，点击绿色来源即可切换播放。"
+                        : "可以尝试点击「重新探测」或在右上角订阅设置中添加更多源。",
                   })
                 : h("div", { class: "vodsub-lines" }, [
-                    lineTabs.value.length > 1
-                      ? h(Tabs, {
-                          modelValue: activeLineIdx.value,
-                          items: lineTabs.value,
-                          "onUpdate:modelValue": (val) => {
-                            activeLineIdx.value = val
-                          },
-                        })
-                      : null,
+                    h("div", { class: "vodsub-lines-head" }, [
+                      lineTabs.value.length > 1
+                        ? h("div", { class: "vodsub-lines-tabs" }, [
+                            h(Tabs, {
+                              modelValue: activeLineIdx.value,
+                              items: lineTabs.value,
+                              "onUpdate:modelValue": (val) => {
+                                activeLineIdx.value = val
+                              },
+                            }),
+                          ])
+                        : h(
+                            "span",
+                            { class: "vodsub-section-label" },
+                            `选集（${currentLine.value ? currentLine.value.episodes.length : 0}）`
+                          ),
+                      currentLine.value && currentLine.value.episodes.length > 12
+                        ? h(
+                            "button",
+                            {
+                              type: "button",
+                              class: "vodsub-link-btn vodsub-order-btn",
+                              onClick: () => {
+                                reverseOrder.value = !reverseOrder.value
+                              },
+                            },
+                            reverseOrder.value ? "倒序 ↓" : "正序 ↑"
+                          )
+                        : null,
+                    ]),
                     h(
                       "div",
                       { class: "vodsub-episodes" },
-                      (currentLine.value ? currentLine.value.episodes : []).map((ep, idx) =>
+                      displayedEpisodes.value.map(({ ep, originalIndex }) =>
                         h(
                           "button",
                           {
@@ -237,7 +745,10 @@ export function register(ctx) {
                             type: "button",
                             class: "vodsub-ep-btn",
                             title: ep.title,
-                            onClick: () => playEpisodes(vod, currentLine.value, idx),
+                            onClick: () => {
+                              userManuallyPicked.value = true
+                              playEpisodes(vod, currentLine.value, originalIndex)
+                            },
                           },
                           ep.title
                         )
@@ -258,42 +769,63 @@ export function register(ctx) {
     })
   }
 
-  // ===== 订阅设置面板（可内嵌在页面 Tab，也可作为弹窗打开） =====
-  const VodSettingsPanel = defineComponent({
-    name: "VodSubSettingsPanel",
+  // ===== 订阅与源管理弹窗（多订阅源添加 + 全局源测速 + 参数配置） =====
+  const VodSettingsDialog = defineComponent({
+    name: "VodSubSettingsDialog",
     props: {
-      onSaved: { type: Function, default: null },
+      initialTab: { type: String, default: "subs" },
+      onChanged: { type: Function, default: null },
     },
     setup(props) {
+      const activeTab = ref(props.initialTab || "subs")
       const loading = ref(true)
-      const saving = ref(false)
-      const syncing = ref(false)
-      const subscriptionUrl = ref("")
+      const adding = ref(false)
+      const syncingAll = ref(false)
+      const syncingSubId = ref("")
+      const savingParams = ref(false)
+      const showCustomEditor = ref(false)
+
+      const newSubUrl = ref("")
+      const newSubName = ref("")
       const customSources = ref("")
       const timeoutMs = ref("6000")
       const maxSources = ref("12")
-      const sources = ref([])
-      const remoteError = ref("")
-      const syncedAt = ref(0)
 
-      function applyResult(res) {
+      // 源测速状态
+      const probingAll = ref(false)
+      const probingSingleKey = ref("")
+      const probeDoneCount = ref(0)
+      const probeTotalCount = ref(0)
+      const sourceFilter = ref("all") // "all" | "ok" | "fail" | "disabled"
+      const sourceKeyword = ref("")
+      let stopBatchProbe = false
+      let unmounted = false
+
+      function notifyChanged(res) {
+        syncSharedState(res, true)
+        if (typeof props.onChanged === "function") {
+          props.onChanged(res)
+        }
+      }
+
+      function applyState(res) {
         if (!res) return
+        syncSharedState(res, false)
         if (res.config) {
-          subscriptionUrl.value = String(res.config.subscriptionUrl || "")
           customSources.value = String(res.config.customSources || "")
           timeoutMs.value = String(res.config.timeoutMs || 6000)
           maxSources.value = String(res.config.maxSources || 12)
+          if (res.config.customSources && !sharedSubscriptions.value.length) {
+            showCustomEditor.value = true
+          }
         }
-        sources.value = Array.isArray(res.sources) ? res.sources : []
-        remoteError.value = String(res.remoteError || "")
-        syncedAt.value = Number(res.syncedAt || 0)
       }
 
-      async function loadConfig() {
+      async function loadInitial() {
         loading.value = true
         try {
           const res = await ctx.plugin.invoke("getConfig")
-          applyResult(res)
+          applyState(res)
         } catch (err) {
           ctx.ui.toast.error(err && err.message ? err.message : "加载订阅配置失败")
         } finally {
@@ -301,191 +833,729 @@ export function register(ctx) {
         }
       }
 
-      async function saveConfig() {
-        saving.value = true
+      async function handleAddSubscription() {
+        const urlText = newSubUrl.value.trim()
+        if (!urlText || adding.value) return
+        adding.value = true
+        try {
+          const res = await ctx.plugin.invoke("addSubscription", {
+            url: urlText,
+            name: newSubName.value.trim(),
+          })
+          newSubUrl.value = ""
+          newSubName.value = ""
+          applyState(res)
+          notifyChanged(res)
+          if (res && res.remoteError) {
+            ctx.ui.toast.warning(res.remoteError)
+          } else {
+            ctx.ui.toast.success(`已添加订阅，当前共 ${sharedSources.value.length} 个启用源`)
+          }
+        } catch (err) {
+          ctx.ui.toast.error(err && err.message ? err.message : "添加订阅失败")
+        } finally {
+          adding.value = false
+        }
+      }
+
+      async function handleToggleSubscription(sub, enabled) {
+        try {
+          const res = await ctx.plugin.invoke("toggleSubscription", {
+            id: sub.id,
+            enabled,
+          })
+          applyState(res)
+          notifyChanged(res)
+        } catch (err) {
+          ctx.ui.toast.error(err && err.message ? err.message : "切换状态失败")
+        }
+      }
+
+      async function handleRefreshSubscription(sub) {
+        if (syncingSubId.value) return
+        syncingSubId.value = sub.id
+        try {
+          const res = await ctx.plugin.invoke("refreshSubscription", { id: sub.id })
+          applyState(res)
+          notifyChanged(res)
+          const updated = (res.subscriptions || []).find((s) => s.id === sub.id)
+          if (updated && updated.error) {
+            ctx.ui.toast.warning(`${sub.name}：${updated.error}`)
+          } else {
+            ctx.ui.toast.success(`已刷新「${sub.name}」`)
+          }
+        } catch (err) {
+          ctx.ui.toast.error(err && err.message ? err.message : "刷新失败")
+        } finally {
+          syncingSubId.value = ""
+        }
+      }
+
+      async function handleRemoveSubscription(sub) {
+        const ok = await ctx.ui.confirm({
+          title: "移除订阅源",
+          message: `确定移除「${sub.name}」吗？`,
+          confirmText: "移除",
+        })
+        if (!ok) return
+        try {
+          const res = await ctx.plugin.invoke("removeSubscription", { id: sub.id })
+          applyState(res)
+          notifyChanged(res)
+          ctx.ui.toast.success("已移除订阅源")
+        } catch (err) {
+          ctx.ui.toast.error(err && err.message ? err.message : "移除失败")
+        }
+      }
+
+      async function handleSyncAll() {
+        if (syncingAll.value) return
+        syncingAll.value = true
+        try {
+          const res = await ctx.plugin.invoke("syncSubscription")
+          applyState(res)
+          notifyChanged(res)
+          if (res && res.remoteError) {
+            ctx.ui.toast.warning(res.remoteError)
+          } else {
+            ctx.ui.toast.success(`已同步全部订阅，共 ${sharedSources.value.length} 个启用源`)
+          }
+        } catch (err) {
+          ctx.ui.toast.error(err && err.message ? err.message : "同步失败")
+        } finally {
+          syncingAll.value = false
+        }
+      }
+
+      async function handleSaveCustomSources() {
+        savingParams.value = true
         try {
           const res = await ctx.plugin.invoke("saveConfig", {
-            subscriptionUrl: subscriptionUrl.value,
             customSources: customSources.value,
+          })
+          applyState(res)
+          notifyChanged(res)
+          ctx.ui.toast.success("已保存自定义影视源")
+        } catch (err) {
+          ctx.ui.toast.error(err && err.message ? err.message : "保存失败")
+        } finally {
+          savingParams.value = false
+        }
+      }
+
+      async function handleSaveParams() {
+        savingParams.value = true
+        try {
+          const res = await ctx.plugin.invoke("saveConfig", {
             timeoutMs: Number(timeoutMs.value) || 6000,
             maxSources: Number(maxSources.value) || 12,
           })
-          applyResult(res)
-          if (res && res.remoteError) {
-            ctx.ui.toast.warning(res.remoteError)
-          } else {
-            ctx.ui.toast.success(`已保存并同步 ${sources.value.length} 个订阅源`)
-          }
-          if (typeof props.onSaved === "function") {
-            props.onSaved(res)
-          }
+          applyState(res)
+          notifyChanged(res)
+          ctx.ui.toast.success("请求参数已保存")
         } catch (err) {
-          ctx.ui.toast.error(err && err.message ? err.message : "保存订阅配置失败")
+          ctx.ui.toast.error(err && err.message ? err.message : "保存参数失败")
         } finally {
-          saving.value = false
+          savingParams.value = false
         }
       }
 
-      async function syncOnly() {
-        syncing.value = true
+      async function handleProbeSingleSource(src) {
+        if (probingSingleKey.value) return
+        probingSingleKey.value = src.key
         try {
-          const res = await ctx.plugin.invoke("syncSubscription")
-          applyResult(res)
-          if (res && res.remoteError) {
-            ctx.ui.toast.warning(res.remoteError)
-          } else {
-            ctx.ui.toast.success(`已刷新，当前共 ${sources.value.length} 个可用源`)
-          }
-          if (typeof props.onSaved === "function") {
-            props.onSaved(res)
+          const res = await ctx.plugin.invoke("probeSource", { sourceKey: src.key })
+          if (res && !unmounted) {
+            updateSingleProbeRecord(src.key, res)
+            stateVersion.value++
           }
         } catch (err) {
-          ctx.ui.toast.error(err && err.message ? err.message : "刷新订阅失败")
+          ctx.ui.toast.error(err && err.message ? err.message : "测速失败")
         } finally {
-          syncing.value = false
+          probingSingleKey.value = ""
         }
       }
 
-      onMounted(loadConfig)
+      async function handleBatchProbe() {
+        if (probingAll.value) {
+          stopBatchProbe = true
+          return
+        }
+        const targets = sharedAllSources.value.filter((s) => s.enabled)
+        if (targets.length === 0) {
+          ctx.ui.toast.warning("暂无已启用的影视源可供探测")
+          return
+        }
+        stopBatchProbe = false
+        probingAll.value = true
+        probeDoneCount.value = 0
+        probeTotalCount.value = targets.length
+
+        try {
+          await runConcurrentPool(
+            targets,
+            PROBE_CONCURRENCY,
+            async (src) => {
+              try {
+                const res = await ctx.plugin.invoke("probeSource", { sourceKey: src.key })
+                if (!unmounted && res) {
+                  updateSingleProbeRecord(src.key, res)
+                }
+              } catch {
+                // 单源异常已在后端记录状态
+              } finally {
+                if (!unmounted) {
+                  probeDoneCount.value++
+                }
+              }
+            },
+            () => unmounted || stopBatchProbe
+          )
+          if (!unmounted) {
+            const refreshed = await ctx.plugin.invoke("getConfig")
+            applyState(refreshed)
+            notifyChanged(refreshed)
+            if (!stopBatchProbe) {
+              const okNum = sharedAllSources.value.filter(
+                (s) => s.enabled && s.probe && s.probe.ok
+              ).length
+              ctx.ui.toast.success(`测速完成：${okNum}/${targets.length} 个源可用`)
+            }
+          }
+        } finally {
+          if (!unmounted) {
+            probingAll.value = false
+          }
+        }
+      }
+
+      async function handleToggleSource(src, enabled) {
+        try {
+          const res = await ctx.plugin.invoke("toggleSourceEnabled", {
+            sourceKey: src.key,
+            enabled,
+          })
+          applyState(res)
+          notifyChanged(res)
+        } catch (err) {
+          ctx.ui.toast.error(err && err.message ? err.message : "操作失败")
+        }
+      }
+
+      async function handleDisableFailedSources() {
+        const failedKeys = sharedAllSources.value
+          .filter((s) => s.enabled && s.probe && !s.probe.ok)
+          .map((s) => s.key)
+        if (failedKeys.length === 0) return
+        try {
+          const res = await ctx.plugin.invoke("batchSetSourcesEnabled", {
+            sourceKeys: failedKeys,
+            enabled: false,
+          })
+          applyState(res)
+          notifyChanged(res)
+          ctx.ui.toast.success(`已自动禁用 ${failedKeys.length} 个失效源`)
+        } catch (err) {
+          ctx.ui.toast.error(err && err.message ? err.message : "批量禁用失败")
+        }
+      }
+
+      async function handleEnableAllSources() {
+        try {
+          const res = await ctx.plugin.invoke("batchSetSourcesEnabled", {
+            sourceKeys: [],
+            enabled: true,
+            resetAll: true,
+          })
+          applyState(res)
+          notifyChanged(res)
+          ctx.ui.toast.success("已恢复启用全部影视源")
+        } catch (err) {
+          ctx.ui.toast.error(err && err.message ? err.message : "操作失败")
+        }
+      }
+
+      const sourceStats = computed(() => {
+        const all = sharedAllSources.value
+        let ok = 0
+        let fail = 0
+        let disabled = 0
+        for (const s of all) {
+          if (!s.enabled) disabled++
+          if (s.probe) {
+            if (s.probe.ok) ok++
+            else fail++
+          }
+        }
+        return { total: all.length, ok, fail, disabled }
+      })
+
+      const filteredSources = computed(() => {
+        const kw = sourceKeyword.value.trim().toLowerCase()
+        return sharedAllSources.value
+          .filter((s) => {
+            if (sourceFilter.value === "ok" && !(s.probe && s.probe.ok)) return false
+            if (sourceFilter.value === "fail" && !(s.probe && !s.probe.ok)) return false
+            if (sourceFilter.value === "disabled" && s.enabled) return false
+            if (kw) {
+              const hay = `${s.name} ${s.api} ${s.originName || ""}`.toLowerCase()
+              if (!hay.includes(kw)) return false
+            }
+            return true
+          })
+          .sort((a, b) => {
+            if (a.enabled !== b.enabled) return a.enabled ? -1 : 1
+            const pa = a.probe
+            const pb = b.probe
+            const score = (p) => (!p ? 1 : p.ok && p.streamOk ? 3 : p.ok ? 2 : 0)
+            const diff = score(pb) - score(pa)
+            if (diff !== 0) return diff
+            if (pa && pb && pa.ok && pb.ok) {
+              return (pa.latencyMs || 99999) - (pb.latencyMs || 99999)
+            }
+            return 0
+          })
+      })
+
+      const dialogTabs = computed(() => [
+        {
+          key: "subs",
+          label: `订阅源 (${sharedSubscriptions.value.length})`,
+        },
+        {
+          key: "probe",
+          label: `源测速 (${sharedSources.value.length}/${sharedAllSources.value.length})`,
+        },
+        {
+          key: "params",
+          label: "请求参数",
+        },
+      ])
+
+      onMounted(loadInitial)
+      onBeforeUnmount(() => {
+        unmounted = true
+        stopBatchProbe = true
+      })
 
       return () => {
         if (loading.value) {
           return h("div", { class: "vodsub-loading" }, [h(Loading), h("span", "正在加载配置...")])
         }
 
-        return h("div", { class: "vodsub-settings" }, [
-          h(
-            FormItem,
-            {
-              label: "远程订阅地址",
-              description:
-                "支持 MoonTV / LibreTV / LunaTV 格式 JSON（api_site / sites），或每行“名称,API地址”的纯文本订阅。",
+        return h("div", { class: "vodsub-settings-dialog" }, [
+          h(Tabs, {
+            modelValue: activeTab.value,
+            items: dialogTabs.value,
+            "onUpdate:modelValue": (v) => {
+              activeTab.value = v
             },
-            () =>
-              h(Input, {
-                modelValue: subscriptionUrl.value,
-                placeholder: "https://example.com/config.json",
-                clearable: true,
-                "onUpdate:modelValue": (v) => {
-                  subscriptionUrl.value = v
-                },
-              })
-          ),
+          }),
 
-          h(
-            FormItem,
-            {
-              label: "自定义订阅源",
-              description:
-                "每行一个源（名称,https://.../api.php/provide/vod），或直接粘贴 JSON，会与远程订阅自动合并去重。",
-            },
-            () =>
-              h(Textarea, {
-                modelValue: customSources.value,
-                rows: 5,
-                placeholder: "示例源,https://example.com/api.php/provide/vod",
-                "onUpdate:modelValue": (v) => {
-                  customSources.value = v
-                },
-              })
-          ),
+          // Tab 1: 多订阅源管理
+          activeTab.value === "subs"
+            ? h("div", { class: "vodsub-tab-body" }, [
+                h("div", { class: "vodsub-add-card" }, [
+                  h("div", { class: "vodsub-add-title" }, "添加远程订阅或单站接口"),
+                  h(
+                    "div",
+                    { class: "vodsub-add-hint" },
+                    "支持添加多个 MoonTV / LibreTV / LunaTV 订阅链接、纯文本源列表，或单个苹果CMS VOD 接口。"
+                  ),
+                  h(Input, {
+                    modelValue: newSubUrl.value,
+                    placeholder: "https://example.com/config.json 或 /api.php/provide/vod",
+                    clearable: true,
+                    "onUpdate:modelValue": (v) => {
+                      newSubUrl.value = v
+                    },
+                    onEnter: handleAddSubscription,
+                  }),
+                  h("div", { class: "vodsub-add-row" }, [
+                    h("div", { class: "vodsub-add-name" }, [
+                      h(Input, {
+                        modelValue: newSubName.value,
+                        placeholder: "备注名称（选填，留空自动命名）",
+                        clearable: true,
+                        "onUpdate:modelValue": (v) => {
+                          newSubName.value = v
+                        },
+                        onEnter: handleAddSubscription,
+                      }),
+                    ]),
+                    h(
+                      Button,
+                      {
+                        variant: "primary",
+                        loading: adding.value,
+                        disabled: adding.value || !newSubUrl.value.trim(),
+                        onClick: handleAddSubscription,
+                      },
+                      () => "添加订阅"
+                    ),
+                  ]),
+                ]),
 
-          h("div", { class: "vodsub-settings-grid" }, [
-            h(
-              FormItem,
-              {
-                label: "单源超时（毫秒）",
-                description: "建议 4000~10000，避免慢源拖慢搜索",
-              },
-              () =>
-                h(Input, {
-                  modelValue: timeoutMs.value,
-                  type: "number",
-                  placeholder: "6000",
-                  "onUpdate:modelValue": (v) => {
-                    timeoutMs.value = v
-                  },
-                })
-            ),
-            h(
-              FormItem,
-              {
-                label: "单次最大搜索源数",
-                description: "聚合搜索最多并发查询源数（1~24）",
-              },
-              () =>
-                h(Input, {
-                  modelValue: maxSources.value,
-                  type: "number",
-                  placeholder: "12",
-                  "onUpdate:modelValue": (v) => {
-                    maxSources.value = v
-                  },
-                })
-            ),
-          ]),
+                h("div", { class: "vodsub-list-header" }, [
+                  h(
+                    "span",
+                    { class: "vodsub-section-label" },
+                    `已添加订阅（${sharedSubscriptions.value.length}）`
+                  ),
+                  h("div", { class: "vodsub-section-tools" }, [
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        class: "vodsub-link-btn",
+                        onClick: () => {
+                          showCustomEditor.value = !showCustomEditor.value
+                        },
+                      },
+                      showCustomEditor.value ? "收起自定义源" : "自定义文本/JSON源"
+                    ),
+                    sharedSubscriptions.value.length > 0
+                      ? h(
+                          Button,
+                          {
+                            size: "small",
+                            variant: "text",
+                            loading: syncingAll.value,
+                            onClick: handleSyncAll,
+                          },
+                          () => "全部同步"
+                        )
+                      : null,
+                  ]),
+                ]),
 
-          remoteError.value ? h("div", { class: "vodsub-error-banner" }, remoteError.value) : null,
-
-          h("div", { class: "vodsub-settings-actions" }, [
-            h(
-              Button,
-              {
-                variant: "primary",
-                loading: saving.value,
-                onClick: saveConfig,
-              },
-              () => "保存并同步"
-            ),
-            h(
-              Button,
-              {
-                variant: "default",
-                loading: syncing.value,
-                disabled: saving.value,
-                onClick: syncOnly,
-              },
-              () => "仅刷新远程订阅"
-            ),
-          ]),
-
-          h("div", { class: "vodsub-sources-box" }, [
-            h("div", { class: "vodsub-sources-head" }, [
-              h("span", { class: "vodsub-section-label" }, `当前已解析订阅源（${sources.value.length}）`),
-              syncedAt.value
-                ? h("span", { class: "vodsub-sync-time" }, `上次同步：${formatSyncTime(syncedAt.value)}`)
-                : null,
-            ]),
-            sources.value.length === 0
-              ? h("div", { class: "vodsub-sources-empty" }, "暂无可用订阅源，请先在上方填写并保存。")
-              : h(
-                  "div",
-                  { class: "vodsub-sources-table" },
-                  sources.value.map((s) =>
-                    h("div", { key: s.key, class: "vodsub-source-row" }, [
-                      h("span", { class: "vodsub-source-name" }, s.name),
-                      h("span", { class: "vodsub-source-api", title: s.api }, s.api),
+                showCustomEditor.value
+                  ? h("div", { class: "vodsub-custom-box" }, [
+                      h(Textarea, {
+                        modelValue: customSources.value,
+                        rows: 4,
+                        placeholder:
+                          "每行一个源：示例源,https://example.com/api.php/provide/vod\n或直接粘贴订阅 JSON",
+                        "onUpdate:modelValue": (v) => {
+                          customSources.value = v
+                        },
+                      }),
+                      h("div", { class: "vodsub-custom-actions" }, [
+                        h(
+                          Button,
+                          {
+                            size: "small",
+                            variant: "primary",
+                            loading: savingParams.value,
+                            onClick: handleSaveCustomSources,
+                          },
+                          () => "保存自定义源"
+                        ),
+                      ]),
                     ])
-                  )
+                  : null,
+
+                sharedSubscriptions.value.length === 0 && !customSources.value.trim()
+                  ? h(EmptyState, {
+                      title: "尚未添加任何订阅源",
+                      description: "在上方粘贴订阅链接并点击「添加订阅」，可同时添加多个订阅源自动合并去重。",
+                    })
+                  : h(
+                      "div",
+                      { class: "vodsub-sub-list" },
+                      sharedSubscriptions.value.map((sub) =>
+                        h(
+                          "div",
+                          {
+                            key: sub.id,
+                            class: ["vodsub-sub-item", !sub.enabled ? "is-disabled" : ""],
+                          },
+                          [
+                            h("div", { class: "vodsub-sub-main" }, [
+                              h("div", { class: "vodsub-sub-title-row" }, [
+                                h("span", { class: "vodsub-sub-name", title: sub.name }, sub.name),
+                                sub.error
+                                  ? h(Tag, { type: "danger" }, () => "同步异常")
+                                  : h(
+                                      Tag,
+                                      { type: sub.enabled ? "success" : "default" },
+                                      () => `${sub.sourceCount || 0} 个源`
+                                    ),
+                              ]),
+                              h("div", { class: "vodsub-sub-url", title: sub.url }, sub.url),
+                              sub.error
+                                ? h("div", { class: "vodsub-sub-err" }, sub.error)
+                                : sub.syncedAt
+                                  ? h(
+                                      "div",
+                                      { class: "vodsub-sub-time" },
+                                      `同步于 ${formatSyncTime(sub.syncedAt)}`
+                                    )
+                                  : null,
+                            ]),
+                            h("div", { class: "vodsub-sub-controls" }, [
+                              h(Switch, {
+                                checked: Boolean(sub.enabled),
+                                label: `启用 ${sub.name}`,
+                                onChange: (next) => handleToggleSubscription(sub, next),
+                              }),
+                              h(
+                                Button,
+                                {
+                                  size: "small",
+                                  variant: "text",
+                                  loading: syncingSubId.value === sub.id,
+                                  onClick: () => handleRefreshSubscription(sub),
+                                },
+                                () => "刷新"
+                              ),
+                              h(
+                                Button,
+                                {
+                                  size: "small",
+                                  variant: "text",
+                                  onClick: () => handleRemoveSubscription(sub),
+                                },
+                                () => "移除"
+                              ),
+                            ]),
+                          ]
+                        )
+                      )
+                    ),
+              ])
+            : null,
+
+          // Tab 2: 影视源可用性探测与启停管理
+          activeTab.value === "probe"
+            ? h("div", { class: "vodsub-tab-body" }, [
+                h("div", { class: "vodsub-probe-toolbar" }, [
+                  h("div", { class: "vodsub-probe-btns" }, [
+                    h(
+                      Button,
+                      {
+                        size: "small",
+                        variant: probingAll.value ? "danger" : "primary",
+                        onClick: handleBatchProbe,
+                      },
+                      () => (probingAll.value ? "停止测速" : "一键探测可用性")
+                    ),
+                    sourceStats.value.fail > 0
+                      ? h(
+                          Button,
+                          {
+                            size: "small",
+                            variant: "default",
+                            disabled: probingAll.value,
+                            onClick: handleDisableFailedSources,
+                          },
+                          () => `禁用失效源 (${sourceStats.value.fail})`
+                        )
+                      : null,
+                    sourceStats.value.disabled > 0
+                      ? h(
+                          Button,
+                          {
+                            size: "small",
+                            variant: "text",
+                            disabled: probingAll.value,
+                            onClick: handleEnableAllSources,
+                          },
+                          () => "全部启用"
+                        )
+                      : null,
+                  ]),
+                  probingAll.value && probeTotalCount.value > 0
+                    ? h("div", { class: "vodsub-probe-progress" }, [
+                        h(Progress, {
+                          percent: Math.round((probeDoneCount.value / probeTotalCount.value) * 100),
+                          status: "normal",
+                          showText: false,
+                        }),
+                        h(
+                          "span",
+                          { class: "vodsub-probe-progress-text" },
+                          `${probeDoneCount.value} / ${probeTotalCount.value}`
+                        ),
+                      ])
+                    : null,
+                ]),
+
+                h("div", { class: "vodsub-probe-filters" }, [
+                  h("div", { class: "vodsub-mini-pills" }, [
+                    [
+                      { key: "all", label: `全部 (${sourceStats.value.total})` },
+                      { key: "ok", label: `可用 (${sourceStats.value.ok})` },
+                      { key: "fail", label: `失效 (${sourceStats.value.fail})` },
+                      { key: "disabled", label: `已禁用 (${sourceStats.value.disabled})` },
+                    ].map((f) =>
+                      h(
+                        "button",
+                        {
+                          key: f.key,
+                          type: "button",
+                          class: [
+                            "vodsub-mini-pill",
+                            sourceFilter.value === f.key ? "is-active" : "",
+                          ],
+                          onClick: () => {
+                            sourceFilter.value = f.key
+                          },
+                        },
+                        f.label
+                      )
+                    ),
+                  ]),
+                  h(Input, {
+                    modelValue: sourceKeyword.value,
+                    placeholder: "按源名称、订阅名或域名筛选...",
+                    clearable: true,
+                    "onUpdate:modelValue": (v) => {
+                      sourceKeyword.value = v
+                    },
+                  }),
+                ]),
+
+                filteredSources.value.length === 0
+                  ? h("div", { class: "vodsub-sources-empty" }, "没有符合筛选条件的影视源")
+                  : h(
+                      "div",
+                      { class: "vodsub-sources-table" },
+                      filteredSources.value.map((s) => {
+                        const p = s.probe
+                        const isTesting = probingSingleKey.value === s.key
+                        const dotState = isTesting
+                          ? "is-probing"
+                          : !p
+                            ? "is-idle"
+                            : p.ok && p.streamOk
+                              ? "is-ok"
+                              : p.ok
+                                ? "is-warn"
+                                : "is-fail"
+
+                        return h(
+                          "div",
+                          {
+                            key: s.key,
+                            class: ["vodsub-source-row", !s.enabled ? "is-disabled" : ""],
+                          },
+                          [
+                            h("div", { class: "vodsub-source-left" }, [
+                              h("span", { class: ["vodsub-status-dot", dotState] }),
+                              h("div", { class: "vodsub-source-meta" }, [
+                                h("div", { class: "vodsub-source-name-row" }, [
+                                  h("span", { class: "vodsub-source-name" }, s.name),
+                                  s.originName
+                                    ? h("span", { class: "vodsub-source-origin" }, s.originName)
+                                    : null,
+                                ]),
+                                h("span", { class: "vodsub-source-api", title: s.api }, s.api),
+                              ]),
+                            ]),
+                            h("div", { class: "vodsub-source-right" }, [
+                              h(
+                                "button",
+                                {
+                                  type: "button",
+                                  class: ["vodsub-latency-badge", dotState],
+                                  title: "点击单独探测此源",
+                                  disabled: isTesting || probingAll.value,
+                                  onClick: () => handleProbeSingleSource(s),
+                                },
+                                isTesting
+                                  ? "探测中..."
+                                  : p
+                                    ? p.message || (p.ok ? `${p.latencyMs}ms` : "不可用")
+                                    : "测速"
+                              ),
+                              h(Switch, {
+                                checked: Boolean(s.enabled),
+                                label: `启用 ${s.name}`,
+                                onChange: (next) => handleToggleSource(s, next),
+                              }),
+                            ]),
+                          ]
+                        )
+                      })
+                    ),
+              ])
+            : null,
+
+          // Tab 3: 请求与并发参数
+          activeTab.value === "params"
+            ? h("div", { class: "vodsub-tab-body" }, [
+                h(
+                  FormItem,
+                  {
+                    label: "单源请求超时（毫秒）",
+                    description: "建议 4000~10000，避免慢源拖慢搜索和测速响应。",
+                  },
+                  () =>
+                    h(Input, {
+                      modelValue: timeoutMs.value,
+                      type: "number",
+                      placeholder: "6000",
+                      "onUpdate:modelValue": (v) => {
+                        timeoutMs.value = v
+                      },
+                    })
                 ),
-          ]),
+                h(
+                  FormItem,
+                  {
+                    label: "聚合搜索最大并发源数",
+                    description: "搜索与跨源匹配时自动优先挑选测速最快的前 N 个启用源（1~32）。",
+                  },
+                  () =>
+                    h(Input, {
+                      modelValue: maxSources.value,
+                      type: "number",
+                      placeholder: "12",
+                      "onUpdate:modelValue": (v) => {
+                        maxSources.value = v
+                      },
+                    })
+                ),
+                h("div", { class: "vodsub-settings-actions" }, [
+                  h(
+                    Button,
+                    {
+                      variant: "primary",
+                      loading: savingParams.value,
+                      onClick: handleSaveParams,
+                    },
+                    () => "保存参数"
+                  ),
+                  h(
+                    Button,
+                    {
+                      variant: "default",
+                      onClick: async () => {
+                        const res = await ctx.plugin.invoke("clearProbeCache")
+                        sharedProbeMap.value = {}
+                        applyState(res)
+                        notifyChanged(res)
+                        ctx.ui.toast.success("已清空测速缓存")
+                      },
+                    },
+                    () => "清空测速缓存"
+                  ),
+                ]),
+              ])
+            : null,
         ])
       }
     },
   })
 
-  function openSettingsDialog(onSaved) {
-    let handle = null
-    handle = ctx.ui.openDialog({
+  function openSettingsDialog(initialTab = "subs", onChanged = null) {
+    ctx.ui.openDialog({
       title: "第三方影视订阅设置",
-      component: VodSettingsPanel,
+      component: VodSettingsDialog,
       props: {
-        onSaved: (res) => {
-          if (typeof onSaved === "function") onSaved(res)
-          if (res && !res.remoteError && res.sources && res.sources.length > 0 && handle) {
-            handle.close()
-          }
-        },
+        initialTab: typeof initialTab === "string" ? initialTab : "subs",
+        onChanged,
       },
     })
   }
@@ -514,47 +1584,161 @@ export function register(ctx) {
     },
   })
 
-  // ===== 侧边栏独立页面（内置「影片浏览」+「订阅设置」双 Tab） =====
+  // ===== 侧边栏独立主页面（右上角 PageHeader 搜索+设置 + 自动无限滚动列表） =====
   const VodSubscriptionPage = defineComponent({
     name: "VodSubMainPage",
     setup() {
-      const activeTab = ref("browse")
+      const rootRef = ref(null)
+      const sentinelRef = ref(null)
+      const headerInputRef = ref(null)
+      const headerTarget = ref(null)
+
       const keyword = ref("")
       const submittedKeyword = ref("")
+      const searchFocused = ref(false)
+      const mobileSearchOpen = ref(false)
       const selectedSource = ref("")
-      const sources = ref([])
-      const items = ref([])
+      const activeBrowseSourceKey = ref("")
+      const activeBrowseSourceName = ref("")
+
+      const rawItems = ref([])
+      const sourceCounts = ref({})
       const page = ref(1)
+      const totalReported = ref(0)
       const hasMore = ref(false)
       const loading = ref(false)
       const loadingMore = ref(false)
+      const loadMoreError = ref("")
       const notice = ref("")
       const initialized = ref(false)
+      const quickProbing = ref(false)
 
-      const tabItems = computed(() => [
-        { key: "browse", label: "影片浏览" },
-        {
-          key: "settings",
-          label: sources.value.length > 0 ? `订阅设置 (${sources.value.length})` : "订阅设置",
-        },
-      ])
+      let fetchSeq = 0
+      let debounceTimer = null
+      let observer = null
+      let unmounted = false
 
-      const sourceOptions = computed(() => [
-        { value: "", label: submittedKeyword.value ? "全部订阅源" : "默认订阅源" },
-        ...sources.value.map((s) => ({ value: s.key, label: s.name })),
-      ])
+      const items = computed(() => {
+        if (submittedKeyword.value && !selectedSource.value) {
+          return groupByTitle(rawItems.value)
+        }
+        return rawItems.value
+      })
+
+      const sourcePills = computed(() => {
+        const list = [
+          {
+            key: "",
+            label: submittedKeyword.value ? "全部来源" : "优选源",
+            count: submittedKeyword.value ? items.value.length || undefined : undefined,
+            probe: null,
+          },
+        ]
+        for (const s of sharedSources.value) {
+          const count =
+            submittedKeyword.value && typeof sourceCounts.value[s.key] === "number"
+              ? sourceCounts.value[s.key]
+              : undefined
+          list.push({
+            key: s.key,
+            label: s.name,
+            count,
+            probe: sharedProbeMap.value[s.key] || s.probe || null,
+          })
+        }
+        return list
+      })
+
+      function locateHeaderSlot() {
+        const el = rootRef.value
+        if (!el || typeof document === "undefined") return
+        const pcPage = el.closest(".lzc-page")
+        if (pcPage) {
+          const slotContainer = pcPage.querySelector("header > div:last-child")
+          if (slotContainer) {
+            headerTarget.value = slotContainer
+            return
+          }
+        }
+        // 移动端 MobileAppBar 右侧操作槽
+        const mobileRoot = el.parentElement && el.parentElement.parentElement
+        if (mobileRoot) {
+          const mobileRight = mobileRoot.querySelector("header .appbar-icon:last-child")
+          if (mobileRight) {
+            headerTarget.value = mobileRight
+          }
+        }
+      }
+
+      function setupInfiniteObserver() {
+        if (observer) {
+          observer.disconnect()
+          observer = null
+        }
+        if (typeof IntersectionObserver === "undefined" || !sentinelRef.value) return
+        const scrollRoot = findScrollParent(rootRef.value)
+        observer = new IntersectionObserver(
+          (entries) => {
+            if (entries.some((e) => e.isIntersecting)) {
+              if (hasMore.value && !loading.value && !loadingMore.value && !loadMoreError.value) {
+                void fetchItems(false)
+              }
+            }
+          },
+          {
+            root: scrollRoot,
+            rootMargin: "420px 0px",
+          }
+        )
+        observer.observe(sentinelRef.value)
+      }
+
+      function maybeFillViewport() {
+        if (
+          unmounted ||
+          !hasMore.value ||
+          loading.value ||
+          loadingMore.value ||
+          loadMoreError.value ||
+          !sentinelRef.value
+        ) {
+          return
+        }
+        const rect = sentinelRef.value.getBoundingClientRect()
+        const scrollRoot = findScrollParent(rootRef.value)
+        const bottomEdge = scrollRoot
+          ? scrollRoot.getBoundingClientRect().bottom
+          : window.innerHeight
+        if (rect.top <= bottomEdge + 260) {
+          void fetchItems(false)
+        }
+      }
 
       async function fetchItems(reset) {
+        if (!reset && (loading.value || loadingMore.value || !hasMore.value)) return
+        const seq = ++fetchSeq
+
         if (reset) {
           page.value = 1
+          hasMore.value = false
+          loadMoreError.value = ""
           loading.value = true
+          if (!selectedSource.value) {
+            activeBrowseSourceKey.value = ""
+            activeBrowseSourceName.value = ""
+          }
         } else {
+          loadMoreError.value = ""
           loadingMore.value = true
         }
-        notice.value = ""
+
         try {
           const kw = submittedKeyword.value.trim()
           const targetPage = reset ? 1 : page.value + 1
+          // 默认优选浏览翻页时锁定第 1 页选中的可用源，确保无限滚动分页连续不跳源
+          const effectiveSourceKey =
+            selectedSource.value || (!kw && !reset ? activeBrowseSourceKey.value : "")
+
           const res = kw
             ? await ctx.plugin.invoke("search", {
                 keyword: kw,
@@ -565,24 +1749,135 @@ export function register(ctx) {
             : await ctx.plugin.invoke("listLatest", {
                 page: targetPage,
                 pageSize: 24,
-                sourceKey: selectedSource.value,
+                sourceKey: effectiveSourceKey,
               })
 
-          const list = Array.isArray(res && res.items) ? res.items : []
-          const nextItems = kw && !selectedSource.value ? groupByTitle(list) : list
-          if (Array.isArray(res && res.sources)) {
-            sources.value = res.sources
+          if (unmounted || seq !== fetchSeq) return
+
+          syncSharedState(res, false)
+
+          const incoming = Array.isArray(res && res.items) ? res.items : []
+          if (reset) {
+            rawItems.value = incoming
+            sourceCounts.value = (res && res.sourceCounts) || {}
+            notice.value = String((res && res.notice) || "")
+            if (res && res.activeSourceKey) {
+              activeBrowseSourceKey.value = res.activeSourceKey
+              activeBrowseSourceName.value = res.activeSourceName || ""
+            }
+          } else {
+            const existingIds = new Set(rawItems.value.map((it) => it.id))
+            const dedupedNew = incoming.filter((it) => !existingIds.has(it.id))
+            rawItems.value = [...rawItems.value, ...dedupedNew]
+            if (res && res.sourceCounts) {
+              const mergedCounts = { ...sourceCounts.value }
+              for (const [k, v] of Object.entries(res.sourceCounts)) {
+                mergedCounts[k] = Math.max(mergedCounts[k] || 0, Number(v) || 0)
+              }
+              sourceCounts.value = mergedCounts
+            }
+            if (incoming.length === 0) {
+              hasMore.value = false
+              return
+            }
           }
-          notice.value = String((res && res.notice) || "")
-          hasMore.value = Boolean(res && res.hasMore)
+
           page.value = targetPage
-          items.value = reset ? nextItems : [...items.value, ...nextItems]
+          totalReported.value = Number((res && res.total) || rawItems.value.length)
+          hasMore.value = Boolean(res && res.hasMore && incoming.length > 0)
         } catch (err) {
-          notice.value = err && err.message ? err.message : "加载失败"
-          if (reset) items.value = []
+          if (unmounted || seq !== fetchSeq) return
+          const msg = err && err.message ? err.message : "加载失败"
+          if (reset) {
+            notice.value = msg
+            rawItems.value = []
+            hasMore.value = false
+          } else {
+            loadMoreError.value = msg
+          }
         } finally {
-          loading.value = false
-          loadingMore.value = false
+          if (!unmounted && seq === fetchSeq) {
+            loading.value = false
+            loadingMore.value = false
+            void nextTick(() => {
+              setupInfiniteObserver()
+              maybeFillViewport()
+            })
+          }
+        }
+      }
+
+      function commitSearch(immediate = false) {
+        if (debounceTimer) {
+          clearTimeout(debounceTimer)
+          debounceTimer = null
+        }
+        const run = () => {
+          const nextKw = keyword.value.trim()
+          if (nextKw === submittedKeyword.value && initialized.value && !immediate) return
+          submittedKeyword.value = nextKw
+          void fetchItems(true)
+        }
+        if (immediate) {
+          run()
+        } else {
+          debounceTimer = setTimeout(run, 420)
+        }
+      }
+
+      function clearSearch() {
+        if (debounceTimer) {
+          clearTimeout(debounceTimer)
+          debounceTimer = null
+        }
+        keyword.value = ""
+        if (submittedKeyword.value) {
+          submittedKeyword.value = ""
+          void fetchItems(true)
+        }
+      }
+
+      async function handleQuickProbeTopSources() {
+        if (quickProbing.value || sharedSources.value.length === 0) return
+        quickProbing.value = true
+        const targets = sharedSources.value.slice(0, Math.min(10, sharedSources.value.length))
+        try {
+          await runConcurrentPool(
+            targets,
+            PROBE_CONCURRENCY,
+            async (src) => {
+              try {
+                const res = await ctx.plugin.invoke("probeSource", {
+                  sourceKey: src.key,
+                  checkStream: false,
+                })
+                if (!unmounted && res) {
+                  updateSingleProbeRecord(src.key, res)
+                }
+              } catch {
+                // ignore
+              }
+            },
+            () => unmounted
+          )
+          if (!unmounted) {
+            const refreshed = await ctx.plugin.invoke("getConfig")
+            syncSharedState(refreshed, false)
+            const okCount = targets.filter(
+              (s) => sharedProbeMap.value[s.key] && sharedProbeMap.value[s.key].ok
+            ).length
+            ctx.ui.toast.success(`前 ${targets.length} 个源测速完成（${okCount} 个可用），已自动优选排序`)
+            if (!selectedSource.value && !submittedKeyword.value) {
+              const curKey = activeBrowseSourceKey.value
+              if (curKey && sharedProbeMap.value[curKey] && !sharedProbeMap.value[curKey].ok) {
+                void fetchItems(true)
+              }
+            }
+          }
+        } finally {
+          if (!unmounted) {
+            quickProbing.value = false
+          }
         }
       }
 
@@ -590,10 +1885,9 @@ export function register(ctx) {
         loading.value = true
         try {
           const cfgRes = await ctx.plugin.invoke("getConfig")
-          sources.value = Array.isArray(cfgRes && cfgRes.sources) ? cfgRes.sources : []
+          syncSharedState(cfgRes, false)
           initialized.value = true
-          if (sources.value.length === 0) {
-            activeTab.value = "settings"
+          if (sharedSources.value.length === 0) {
             loading.value = false
             return
           }
@@ -604,139 +1898,360 @@ export function register(ctx) {
         }
       }
 
-      function onSearchSubmit() {
-        submittedKeyword.value = keyword.value.trim()
-        fetchItems(true)
-      }
-
-      function onSearchClear() {
-        keyword.value = ""
-        if (submittedKeyword.value) {
-          submittedKeyword.value = ""
-          fetchItems(true)
-        }
-      }
-
       watch(selectedSource, () => {
-        if (!initialized.value || activeTab.value !== "browse") return
-        fetchItems(true)
+        if (!initialized.value) return
+        void fetchItems(true)
       })
 
-      onMounted(initPage)
+      watch(stateVersion, () => {
+        if (!initialized.value) return
+        if (
+          selectedSource.value &&
+          !sharedSources.value.some((s) => s.key === selectedSource.value)
+        ) {
+          selectedSource.value = ""
+          return
+        }
+        void fetchItems(true)
+      })
 
-      return () =>
-        h("div", { class: "vodsub-page" }, [
-          h("div", { class: "vodsub-page-tabs" }, [
-            h(Tabs, {
-              modelValue: activeTab.value,
-              items: tabItems.value,
-              "onUpdate:modelValue": (val) => {
-                activeTab.value = val
-                if (val === "browse" && items.value.length === 0 && sources.value.length > 0) {
-                  fetchItems(true)
-                }
+      watch(sentinelRef, () => {
+        setupInfiniteObserver()
+      })
+
+      onMounted(() => {
+        locateHeaderSlot()
+        void initPage()
+      })
+
+      onBeforeUnmount(() => {
+        unmounted = true
+        if (debounceTimer) clearTimeout(debounceTimer)
+        if (observer) {
+          observer.disconnect()
+          observer = null
+        }
+      })
+
+      function renderDesktopHeaderControls() {
+        const hasSources = sharedSources.value.length > 0
+        return h("div", { class: "vodsub-header-actions" }, [
+          h(
+            "form",
+            {
+              class: [
+                "vodsub-header-search",
+                searchFocused.value || keyword.value ? "is-expanded" : "",
+              ],
+              onSubmit: (e) => {
+                e.preventDefault()
+                commitSearch(true)
               },
-            }),
-          ]),
-
-          activeTab.value === "settings"
-            ? h("div", { class: "vodsub-page-settings-wrap" }, [
-                h(VodSettingsPanel, {
-                  onSaved: (res) => {
-                    sources.value = Array.isArray(res && res.sources) ? res.sources : []
-                    if (sources.value.length > 0 && !(res && res.remoteError)) {
-                      activeTab.value = "browse"
-                      fetchItems(true)
+            },
+            [
+              h("span", { class: "vodsub-header-search-icon" }, [renderSearchIcon()]),
+              h("input", {
+                ref: headerInputRef,
+                class: "vodsub-header-search-input",
+                type: "search",
+                value: keyword.value,
+                placeholder: "搜索订阅影片...",
+                autocomplete: "off",
+                onFocus: () => {
+                  searchFocused.value = true
+                },
+                onBlur: () => {
+                  searchFocused.value = false
+                },
+                onInput: (e) => {
+                  keyword.value = e.target.value
+                  commitSearch(false)
+                },
+                onKeydown: (e) => {
+                  if (e.key === "Escape") {
+                    if (keyword.value) {
+                      e.stopPropagation()
+                      clearSearch()
+                    } else {
+                      e.target.blur()
                     }
+                  }
+                },
+              }),
+              keyword.value
+                ? h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "vodsub-header-search-clear",
+                      "aria-label": "清空搜索",
+                      onClick: clearSearch,
+                    },
+                    "×"
+                  )
+                : null,
+            ]
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              class: ["vodsub-header-btn", !hasSources ? "is-highlight" : ""],
+              title: "管理订阅源与测速",
+              onClick: () => openSettingsDialog("subs"),
+            },
+            [
+              renderSettingsIcon(),
+              h("span", "订阅设置"),
+              hasSources
+                ? h("span", { class: "vodsub-header-badge" }, String(sharedSources.value.length))
+                : null,
+            ]
+          ),
+        ])
+      }
+
+      function renderMobileHeaderControls() {
+        return h("div", { class: "vodsub-mobile-header-actions" }, [
+          h(
+            "button",
+            {
+              type: "button",
+              class: "vodsub-mobile-icon-btn",
+              "aria-label": "订阅设置",
+              onClick: () => openSettingsDialog("subs"),
+            },
+            [renderSettingsIcon()]
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              class: [
+                "vodsub-mobile-icon-btn",
+                mobileSearchOpen.value || submittedKeyword.value ? "is-active" : "",
+              ],
+              "aria-label": "搜索",
+              onClick: () => {
+                mobileSearchOpen.value = !mobileSearchOpen.value
+              },
+            },
+            [renderSearchIcon()]
+          ),
+        ])
+      }
+
+      return () => {
+        const isMobile = Boolean(ctx.ui.isMobile && ctx.ui.isMobile.value)
+
+        return h("div", { ref: rootRef, class: "vodsub-page" }, [
+          // 将搜索与设置直接挂载到宿主右上角 PageHeader 中（若未找到目标容器则优雅内联兜底）
+          headerTarget.value
+            ? h(
+                Teleport,
+                { to: headerTarget.value },
+                isMobile ? [renderMobileHeaderControls()] : [renderDesktopHeaderControls()]
+              )
+            : h("div", { class: "vodsub-fallback-header" }, [renderDesktopHeaderControls()]),
+
+          // 移动端展开的轻量搜索框
+          isMobile && (mobileSearchOpen.value || submittedKeyword.value)
+            ? h("div", { class: "vodsub-mobile-search-bar" }, [
+                h(Input, {
+                  modelValue: keyword.value,
+                  placeholder: "搜索第三方订阅影片...",
+                  clearable: true,
+                  "onUpdate:modelValue": (v) => {
+                    keyword.value = v
+                    commitSearch(false)
                   },
+                  onEnter: () => commitSearch(true),
+                  onClear: clearSearch,
                 }),
               ])
-            : h("div", { class: "vodsub-page-browse" }, [
-                h("div", { class: "vodsub-toolbar" }, [
-                  h("div", { class: "vodsub-search-input" }, [
-                    h(Input, {
-                      modelValue: keyword.value,
-                      placeholder: "聚合搜索第三方订阅影片（回车搜索）...",
-                      clearable: true,
-                      "onUpdate:modelValue": (v) => {
-                        keyword.value = v
-                      },
-                      onEnter: onSearchSubmit,
-                      onClear: onSearchClear,
-                    }),
-                  ]),
+            : null,
+
+          // 顶部轻量来源胶囊栏 + 快速测速入口
+          sharedSources.value.length > 0
+            ? h("div", { class: "vodsub-subbar" }, [
+                h("div", { class: "vodsub-pills-scroll" }, [
                   h(
-                    Button,
-                    {
-                      variant: "primary",
-                      onClick: onSearchSubmit,
-                    },
-                    () => "搜索"
-                  ),
-                  sources.value.length > 0
-                    ? h("div", { class: "vodsub-source-select" }, [
-                        h(Select, {
-                          modelValue: selectedSource.value,
-                          options: sourceOptions.value,
-                          "onUpdate:modelValue": (v) => {
-                            selectedSource.value = String(v || "")
+                    "div",
+                    { class: "vodsub-pills-track" },
+                    sourcePills.value.map((pill) => {
+                      const active = selectedSource.value === pill.key
+                      const p = pill.probe
+                      const dotClass = p
+                        ? p.ok && p.streamOk
+                          ? "is-ok"
+                          : p.ok
+                            ? "is-warn"
+                            : "is-fail"
+                        : ""
+                      return h(
+                        "button",
+                        {
+                          key: pill.key || "__all__",
+                          type: "button",
+                          class: ["vodsub-source-pill", active ? "is-active" : ""],
+                          onClick: () => {
+                            selectedSource.value = pill.key
                           },
-                        }),
-                      ])
-                    : null,
-                ]),
-
-                notice.value ? h("div", { class: "vodsub-notice" }, notice.value) : null,
-
-                loading.value
-                  ? h("div", { class: "vodsub-loading" }, [h(Loading), h("span", "正在加载影片...")])
-                  : items.value.length === 0
-                    ? h(
-                        EmptyState,
-                        {
-                          title: sources.value.length === 0 ? "尚未配置订阅源" : "未找到相关影片",
-                          description:
-                            sources.value.length === 0
-                              ? "先在「订阅设置」中填写远程订阅地址或自定义源。"
-                              : "可以尝试更换关键词或切换订阅源。",
                         },
-                        {
-                          default: () =>
-                            sources.value.length === 0
-                              ? h(
-                                  Button,
-                                  {
-                                    variant: "primary",
-                                    onClick: () => {
-                                      activeTab.value = "settings"
-                                    },
-                                  },
-                                  () => "去配置订阅源"
-                                )
-                              : null,
-                        }
+                        [
+                          dotClass
+                            ? h("span", { class: ["vodsub-pill-dot", dotClass] })
+                            : null,
+                          h("span", pill.label),
+                          typeof pill.count === "number"
+                            ? h("span", { class: "vodsub-pill-count" }, String(pill.count))
+                            : null,
+                        ]
                       )
-                    : h("div", { class: "vodsub-grid-wrap" }, [
+                    })
+                  ),
+                ]),
+                h("div", { class: "vodsub-subbar-right" }, [
+                  submittedKeyword.value
+                    ? h("div", { class: "vodsub-active-query" }, [
+                        h("span", `搜索「${submittedKeyword.value}」`),
                         h(
-                          "div",
-                          { class: "vodsub-poster-grid" },
-                          items.value.map((it) => h(VodPosterCard, { key: it.id, item: it }))
+                          "button",
+                          {
+                            type: "button",
+                            class: "vodsub-link-btn",
+                            onClick: clearSearch,
+                          },
+                          "返回最新"
                         ),
-                        hasMore.value
-                          ? h("div", { class: "vodsub-load-more" }, [
-                              h(
+                      ])
+                    : activeBrowseSourceName.value && !selectedSource.value
+                      ? h(
+                          "span",
+                          { class: "vodsub-current-source-hint" },
+                          `当前：${activeBrowseSourceName.value}`
+                        )
+                      : null,
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "vodsub-probe-quick-btn",
+                      disabled: quickProbing.value,
+                      title: "探测前排订阅源延迟并自动优选",
+                      onClick: handleQuickProbeTopSources,
+                    },
+                    [
+                      renderBoltIcon(),
+                      h("span", quickProbing.value ? "测速中..." : "测速优选"),
+                    ]
+                  ),
+                ]),
+              ])
+            : null,
+
+          notice.value ? h("div", { class: "vodsub-notice" }, notice.value) : null,
+
+          loading.value
+            ? h("div", { class: "vodsub-loading vodsub-loading-main" }, [
+                h(Loading),
+                h("span", "正在加载影片..."),
+              ])
+            : items.value.length === 0
+              ? h(
+                  EmptyState,
+                  {
+                    title:
+                      sharedSources.value.length === 0
+                        ? "尚未配置有效订阅源"
+                        : submittedKeyword.value
+                          ? "未搜索到相关影片"
+                          : "暂无影片内容",
+                    description:
+                      sharedSources.value.length === 0
+                        ? "点击右上角「订阅设置」，可添加多个远程订阅链接或自定义影视源。"
+                        : "可以尝试更换关键词、切换其他订阅源，或在订阅设置中进行源测速。",
+                  },
+                  {
+                    default: () =>
+                      h(
+                        "div",
+                        { class: "vodsub-empty-actions" },
+                        [
+                          h(
+                            Button,
+                            {
+                              variant: "primary",
+                              onClick: () =>
+                                openSettingsDialog(
+                                  sharedAllSources.value.length > 0 && sharedSources.value.length === 0
+                                    ? "probe"
+                                    : "subs"
+                                ),
+                            },
+                            () =>
+                              sharedSources.value.length === 0
+                                ? "添加订阅源"
+                                : "管理与测速订阅源"
+                          ),
+                          submittedKeyword.value
+                            ? h(
                                 Button,
                                 {
-                                  loading: loadingMore.value,
-                                  onClick: () => fetchItems(false),
+                                  variant: "default",
+                                  onClick: clearSearch,
                                 },
-                                () => "加载更多"
-                              ),
-                            ])
-                          : null,
-                      ]),
-              ]),
+                                () => "返回最新列表"
+                              )
+                            : null,
+                        ].filter(Boolean)
+                      ),
+                  }
+                )
+              : h("div", { class: "vodsub-grid-wrap" }, [
+                  h(
+                    "div",
+                    { class: "vodsub-poster-grid" },
+                    items.value.map((it) => h(VodPosterCard, { key: it.id, item: it }))
+                  ),
+
+                  // 滚动自动无限加载底部哨兵与状态栏
+                  h("div", { class: "vodsub-scroll-footer" }, [
+                    loadingMore.value
+                      ? h("div", { class: "vodsub-loading-more" }, [
+                          h(Loading),
+                          h("span", "正在加载更多影片..."),
+                        ])
+                      : loadMoreError.value
+                        ? h("div", { class: "vodsub-more-error" }, [
+                            h("span", `加载更多失败：${loadMoreError.value}`),
+                            h(
+                              "button",
+                              {
+                                type: "button",
+                                class: "vodsub-link-btn",
+                                onClick: () => fetchItems(false),
+                              },
+                              "点击重试"
+                            ),
+                          ])
+                        : hasMore.value
+                          ? h("div", {
+                              ref: sentinelRef,
+                              class: "vodsub-scroll-sentinel",
+                              "aria-hidden": "true",
+                            })
+                          : items.value.length >= 12
+                            ? h(
+                                "span",
+                                { class: "vodsub-end-tip" },
+                                `已加载全部 ${items.value.length} 部影片`
+                              )
+                            : null,
+                  ]),
+                ]),
         ])
+      }
     },
   })
 
@@ -776,7 +2291,7 @@ export function register(ctx) {
           {
             label: "订阅设置",
             tone: "primary",
-            onClick: () => openSettingsDialog(),
+            onClick: () => openSettingsDialog("subs"),
           },
         ],
         itemKey: (it) => it.id,
@@ -785,7 +2300,7 @@ export function register(ctx) {
         emptyAction: {
           label: "配置订阅源",
           tone: "primary",
-          onClick: () => openSettingsDialog(),
+          onClick: () => openSettingsDialog("subs"),
         },
         async search({ keyword, page, pageSize, filters }) {
           const sourceKey = (filters && filters.sourceKey) || ""
@@ -795,8 +2310,9 @@ export function register(ctx) {
             pageSize,
             sourceKey,
           })
-          const rawItems = Array.isArray(res && res.items) ? res.items : []
-          const items = sourceKey ? rawItems : groupByTitle(rawItems)
+          syncSharedState(res, false)
+          const rawList = Array.isArray(res && res.items) ? res.items : []
+          const items = sourceKey ? rawList : groupByTitle(rawList)
           return {
             items,
             total: items.length,
@@ -820,6 +2336,7 @@ export function register(ctx) {
         itemComponent: VodPosterCard,
         async load() {
           const res = await ctx.plugin.invoke("listLatest", { page: 1, pageSize: 12 })
+          syncSharedState(res, false)
           return Array.isArray(res && res.items) ? res.items : []
         },
         morePage: {
@@ -830,14 +2347,14 @@ export function register(ctx) {
             {
               key: "sourceKey",
               label: "来源",
-              options: [{ value: "", label: "默认订阅源" }],
+              options: [{ value: "", label: "优选订阅源" }],
             },
           ],
           toolbarActions: [
             {
               label: "订阅设置",
               tone: "primary",
-              onClick: () => openSettingsDialog(),
+              onClick: () => openSettingsDialog("subs"),
             },
           ],
           itemKey: (it) => it.id,
@@ -846,7 +2363,7 @@ export function register(ctx) {
           emptyAction: {
             label: "配置订阅源",
             tone: "primary",
-            onClick: () => openSettingsDialog(),
+            onClick: () => openSettingsDialog("subs"),
           },
           async load({ page, pageSize, filters }) {
             const res = await ctx.plugin.invoke("listLatest", {
@@ -854,6 +2371,7 @@ export function register(ctx) {
               pageSize,
               sourceKey: (filters && filters.sourceKey) || "",
             })
+            syncSharedState(res, false)
             return {
               items: Array.isArray(res && res.items) ? res.items : [],
               total: Number((res && res.total) || 0),
