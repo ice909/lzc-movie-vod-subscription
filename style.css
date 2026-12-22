@@ -1,0 +1,318 @@
+.vodsub-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  color: var(--text-primary);
+}
+
+.vodsub-page-tabs {
+  margin-bottom: 4px;
+}
+
+.vodsub-page-settings-wrap {
+  max-width: 760px;
+}
+
+.vodsub-page-browse {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.vodsub-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.vodsub-search-input {
+  flex: 1 1 240px;
+  min-width: 200px;
+}
+
+.vodsub-source-select {
+  width: 200px;
+  flex: 0 0 auto;
+}
+
+.vodsub-notice {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--divider);
+  background: var(--page-secondary);
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.vodsub-grid-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.vodsub-poster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: 18px 14px;
+}
+
+.vodsub-load-more {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 16px;
+}
+
+/* 设置面板 */
+.vodsub-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vodsub-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.vodsub-error-banner {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--status-danger-text);
+  color: var(--status-danger-text);
+  background: color-mix(in srgb, var(--status-danger-text) 10%, transparent);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.vodsub-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.vodsub-sources-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 10px;
+  border: 1px solid var(--divider);
+  background: var(--page-secondary);
+}
+
+.vodsub-sources-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.vodsub-sync-time {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.vodsub-sources-empty {
+  font-size: 13px;
+  color: var(--text-secondary);
+  padding: 8px 0;
+}
+
+.vodsub-sources-table {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.vodsub-source-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--divider);
+  font-size: 13px;
+}
+
+.vodsub-source-name {
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.vodsub-source-api {
+  color: var(--text-tertiary);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 详情 / 选集弹窗 */
+.vodsub-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  color: var(--text-primary);
+}
+
+.vodsub-header {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.vodsub-poster {
+  width: 112px;
+  aspect-ratio: 2 / 3;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--divider);
+  background: var(--page-secondary);
+  flex: none;
+}
+
+.vodsub-info {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.vodsub-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.vodsub-title {
+  margin: 0;
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.vodsub-meta,
+.vodsub-subline {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.vodsub-blurb {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.vodsub-primary-actions {
+  margin-top: 4px;
+  display: flex;
+  gap: 8px;
+}
+
+.vodsub-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vodsub-section-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.vodsub-source-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.vodsub-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.vodsub-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.vodsub-episodes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.vodsub-ep-btn {
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.vodsub-ep-btn:hover {
+  background: var(--hover-bg);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+@media (max-width: 640px) {
+  .vodsub-poster-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px 10px;
+  }
+  .vodsub-source-select {
+    width: 100%;
+  }
+  .vodsub-settings-grid {
+    grid-template-columns: 1fr;
+  }
+  .vodsub-header {
+    gap: 12px;
+  }
+  .vodsub-poster {
+    width: 88px;
+  }
+  .vodsub-episodes {
+    grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  }
+}

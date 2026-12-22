@@ -1,0 +1,17 @@
+{
+  "apiVersion": "2.0",
+  "id": "vod-subscription",
+  "name": "第三方影视订阅",
+  "version": "1.1.2",
+  "minAppVersion": "1.0.8",
+  "author": "lzc-movie",
+  "description": "支持配置第三方影视订阅地址（兼容 MoonTV / LibreTV / 苹果CMS API），在插件页面内直接管理订阅源，支持多源聚合搜索、换源选集与直接在线播放。",
+  "runtime": {
+    "backend": "backend.js",
+    "frontend": {
+      "entry": "frontend.mjs",
+      "style": "style.css"
+    }
+  },
+  "permissions": ["network"]
+}
