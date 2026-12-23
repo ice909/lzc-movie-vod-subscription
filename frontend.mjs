@@ -3291,50 +3291,6 @@ export function register(ctx) {
           syncSharedState(res, false)
           return Array.isArray(res && res.items) ? res.items : []
         },
-        morePage: {
-          title: "在线影视",
-          layout: "poster-grid",
-          pageSize: 24,
-          filters: [
-            {
-              key: "sourceKey",
-              label: "来源",
-              options: [{ value: "", label: "优选订阅源" }],
-            },
-          ],
-          toolbarActions: [
-            {
-              label: "订阅设置",
-              tone: "primary",
-              onClick: () => openSettingsDialog("subs"),
-            },
-          ],
-          itemKey: (it) => it.id,
-          itemComponent: VodPosterCard,
-          emptyText: "尚未配置影视订阅源",
-          emptyAction: {
-            label: "配置订阅源",
-            tone: "primary",
-            onClick: () => openSettingsDialog("subs"),
-          },
-          async load({ page, pageSize, filters }) {
-            const res = await ctx.plugin.invoke("listLatest", {
-              page,
-              pageSize,
-              sourceKey: (filters && filters.sourceKey) || "",
-            })
-            syncSharedState(res, false)
-            return {
-              items: Array.isArray(res && res.items) ? res.items : [],
-              total: Number((res && res.total) || 0),
-              hasMore: Boolean(res && res.hasMore),
-              filterOptions: {
-                sourceKey: buildSourceFilterOptions(res && res.sources),
-              },
-              notice: (res && res.notice) || "",
-            }
-          },
-        },
       },
     ],
 
